@@ -754,6 +754,7 @@ $liveStatFields = @(
     @{ Key='magicPenetrationFlat'; Label='마법 관통력'; Format='0.#'; Ratio='magicPenetrationPercent'; Lethality='magicLethality' }
     @{ Key='armorPenetrationFlat'; Label='방어구 관통력'; Format='0.#'; Ratio='armorPenetrationPercent'; Lethality='physicalLethality' }
     @{ Key='tenacity'; Label='강인함'; Format="0.#'%'" }
+    @{ Key='critChance'; Label='치명타 확률/피해'; Format='0.#%' }
 )
 $liveColumn = [int](($liveStatsPanel.Width-48)/5)
 for ($i = 0; $i -lt $liveStatFields.Count; $i++) {
@@ -806,6 +807,10 @@ function Set-LiveStatsValues($Snapshot, [string]$Message) {
         if ($field.Key -eq 'currentHealth' -and $null -ne $value) {
             $maxHealth = $Snapshot.GetValue('maxHealth')
             if ($null -ne $maxHealth) { $caption += ' / ' + $maxHealth.ToString('N0') }
+        } elseif ($field.Key -eq 'critChance' -and $Snapshot) {
+            $damage = $Snapshot.GetValue('critDamage')
+            # Riot reports critical chance as a ratio and critical damage in percent points.
+            $caption += ' · ' + $(if ($null -eq $damage) { '—' } else { $damage.ToString("0.#'%'") })
         }
         if ($Snapshot -and $field.ContainsKey('Ratio')) {
             # The game reports the fraction of resistances that remains after penetration.
