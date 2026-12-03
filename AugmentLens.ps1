@@ -716,6 +716,8 @@ $status = New-Label '챔피언 선택 대기 중 · 필요하면 이름을 직�
 $statsGroup.Controls.Add($status)
 $kitSourceLabel = New-Label 'ARAMKit 전체 구간 · 데이터 확인 중' 16 107 650 26 9 '#B4C6D7'
 $statsGroup.Controls.Add($kitSourceLabel)
+
+. (Join-Path $PSScriptRoot 'ItemBuilds.ps1')
 . (Join-Path $PSScriptRoot 'ChampionPicker.ps1')
 
 $liveStatsPanel = [Windows.Forms.Panel]::new()
@@ -776,6 +778,9 @@ foreach ($team in $liveTeams.Values) {
         $team.Cards += @{ Panel=$card; Portrait=$portrait; Name=$name }
     }
 }
+$liveItemBuilds = New-ItemBuildPanel ($liveStatsPanel.Width-48)
+$liveItemBuilds.Panel.Location = [Drawing.Point]::new(16,($liveTeams.CHAOS.Cards[-1].Panel.Bottom+18))
+$liveStatsPanel.Controls.Add($liveItemBuilds.Panel)
 
 $pickerPanel.Add_VisibleChanged({ Update-StageChrome })
 $liveStatsPanel.Add_VisibleChanged({ Update-StageChrome })
@@ -983,7 +988,7 @@ function Clear-AutomaticOffer {
     $watch.Layout = $null
 }
 
-$liveChampion = @{ Client=$null; GameProcess=0; Confirmed=$false; RiotId=$null; Task=$null; Cancellation=$null;
+$liveChampion = @{ Client=$null; GameProcess=0; ChampionId=''; Confirmed=$false; RiotId=$null; Task=$null; Cancellation=$null;
     Attempt=0; NextAttempt=[DateTime]::MinValue }
 try {
     Add-Type -Path (Join-Path $PSScriptRoot 'LiveChampionClient.cs') -ReferencedAssemblies System.dll,System.Core.dll,System.Net.Http.dll,System.Web.Extensions.dll
@@ -1236,13 +1241,14 @@ function Update-LiveStats([uint32]$GameProcess) {
         $liveStatsPanel.AutoScrollPosition = [Drawing.Point]::Empty
         $workingArea = Get-DesignWorkingArea $form
         $chrome = $form.Height - $form.ClientSize.Height
-        $naturalHeight = $liveTeams.CHAOS.Cards[-1].Panel.Bottom + [int]($statsGroup.Left / 2)
+        $naturalHeight = $liveItemBuilds.Panel.Bottom + [int]($statsGroup.Left / 2)
         $availableHeight = $workingArea.Height - $chrome - $liveStatsPanel.Top - $statsGroup.Left
         $liveStatsPanel.Height = [Math]::Max(80,[Math]::Min($naturalHeight,$availableHeight))
         $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,($liveStatsPanel.Bottom + $statsGroup.Left))
         $form.Top = [Math]::Max($workingArea.Top,[Math]::Min($form.Top,($workingArea.Bottom - $form.Height)))
         $liveStatsPanel.Show()
     }
+    Set-ItemBuildPanel $liveItemBuilds $liveChampion.ChampionId
     $snapshot = $null
     if ($liveStats.Task -and $liveStats.Task.IsCompleted) {
         try { $snapshot = $liveStats.Task.GetAwaiter().GetResult() }
@@ -1290,6 +1296,7 @@ function Reset-LiveChampion {
     $liveChampion.Cancellation = $null
     $liveChampion.Task = $null
     $liveChampion.GameProcess = 0
+    $liveChampion.ChampionId = ''
     $liveChampion.Confirmed = $false
     $liveChampion.RiotId = $null
     $liveChampion.Attempt = 0
@@ -1329,6 +1336,7 @@ function Update-LiveChampion([uint32]$GameProcess) {
     $id = $pickCatalog.Names[(Normalize-Name $name)]
     if (!$id) { return $false }
     $liveChampion.Confirmed = $true
+    $liveChampion.ChampionId = $id
     if ($script:activeChampion -and $script:activeChampion.Id -eq $id) { return $false }
 
     $champion = $pickCatalog.Champions[$id]
@@ -1486,6 +1494,7 @@ $form.Add_FormClosed({
     Reset-LiveChampion
     if ($liveChampion.Client) { $liveChampion.Client.Dispose() }
     Stop-AramKitUpdates
+    Stop-ItemBuildIcons
 })
 
 if ($StatsFixtureFolder) {
@@ -1496,6 +1505,7 @@ if ($StatsFixtureFolder) {
     $form.StartPosition = 'Manual'
     $form.Location = [Drawing.Point]::new(-2000,-1500)
     $form.Show()
+    Update-ChampionPicker
     $script:openedPage = $null
     function Open-StatsPage([string]$Url) { $script:openedPage = $Url }
     $statsButton.PerformClick()

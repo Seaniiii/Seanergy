@@ -37,6 +37,9 @@ function Update-AramKitStatistics {
             $state.NextCheck = $now.AddHours(6)
             $catalogChanged = $result.CatalogJson -and (Save-KitSnapshot $result.CatalogJson 'catalog')
             $championChanged = $result.ChampionJson -and (Save-KitSnapshot $result.ChampionJson $state.Requested)
+            if ($id -and $id -eq $state.Requested -and !(Get-KitValue (Get-KitSnapshot $id) 'HasItemBuildIds')) {
+                $state.NextCheck = $now.AddMinutes(2)
+            }
 
             if ($catalogChanged) {
                 $script:kitAugmentNames = New-KitAugmentNameIndex (Get-KitSnapshot).names $script:catalog.Entries
@@ -53,14 +56,15 @@ function Update-AramKitStatistics {
         }
 
         if ($id -eq $state.Requested -and ($now -lt $state.NextCheck -or
-            ([AugmentWindow]::GameWindowExists() -and ($selection -and $selection.Entries.Count)))) { return }
+            ([AugmentWindow]::GameWindowExists() -and $selection -and $selection.Snapshot -and
+                $selection.Snapshot.HasItemBuildIds))) { return }
         $catalog = Get-KitSnapshot
         $champion = if ($id) { Get-KitSnapshot $id }
         $catalogRevision = if ((Get-KitValue $catalog 'allMatches') -and $catalog.ChampionRanksById.Count -and
             $catalog.HasAugmentIconMetadata) {
             $catalog.revision
         } else { '' }
-        $championRevision = if ($champion) { $champion.revision } else { '' }
+        $championRevision = if ($champion -and $champion.HasItemBuildIds -and $champion.itemBuilds.Count) { $champion.revision } else { '' }
         $state.Requested = $id
         $state.Task = $state.Client.CheckAsync($id,$catalogRevision,$championRevision,$state.Cancellation.Token)
     } catch {

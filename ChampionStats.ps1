@@ -56,6 +56,16 @@ function Format-KitSource($Snapshot, $Catalog) {
     return $label
 }
 
+function Test-KitItemNames($Names, [int]$Minimum) {
+    return $Names -is [array] -and $Names.Count -ge $Minimum -and $Names.Count -le 3 -and
+        !@($Names | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[^\r\n]{1,100}$' }).Count
+}
+
+function Test-KitItemIds($Ids, [int]$Count) {
+    return $Ids -is [array] -and $Ids.Count -eq $Count -and
+        !@($Ids | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[1-9][0-9]{0,6}$' }).Count
+}
+
 function Read-KitSnapshot([string]$Json, [string]$Key) {
     $data = ConvertFrom-Json -InputObject $Json
     if ($data.source -ne 'ARAMKit' -or $data.patch -notmatch '^\d{1,3}\.\d{1,3}$' -or
@@ -95,6 +105,33 @@ function Read-KitSnapshot([string]$Json, [string]$Key) {
     }
     $data | Add-Member -NotePropertyName ById -NotePropertyValue $byId
     $data | Add-Member -NotePropertyName ChampionRanksById -NotePropertyValue $championRanksById
+    # Build metadata is optional. A malformed build must not invalidate the augment snapshot.
+    $hasBuildSchema = (Get-KitValue $data 'itemBuildSchema') -eq 1
+    $hasItemBuilds = $data.PSObject.Properties['itemBuilds'] -and $data.itemBuilds -is [array] -and
+        $data.itemBuilds.Count -le 3 -and ($data.itemBuilds.Count -gt 0 -or $hasBuildSchema)
+    $hasItemBuildDetails = $hasItemBuilds
+    $hasItemBuildIds = $hasItemBuilds -and $hasBuildSchema
+    if ($hasItemBuilds) {
+        foreach ($build in $data.itemBuilds) {
+            $sample = Get-KitValue $build 'sampleCount'
+            if (($sample -isnot [int] -and $sample -isnot [long]) -or $sample -le 0 -or
+                !$build.PSObject.Properties['items'] -or !(Test-KitItemNames $build.items 3)) {
+                $hasItemBuilds = $false
+                break
+            }
+            if (!$build.PSObject.Properties['laterItems'] -or !(Test-KitItemNames $build.laterItems 0)) {
+                $hasItemBuildDetails = $false
+            }
+            if ($hasItemBuildIds -and (!$hasItemBuildDetails -or !$build.PSObject.Properties['itemIds'] -or
+                !(Test-KitItemIds $build.itemIds 3) -or !$build.PSObject.Properties['laterItemIds'] -or
+                !(Test-KitItemIds $build.laterItemIds $build.laterItems.Count))) {
+                $hasItemBuildIds = $false
+            }
+        }
+    }
+    $data | Add-Member -NotePropertyName HasItemBuilds -NotePropertyValue ([bool]$hasItemBuilds)
+    $data | Add-Member -NotePropertyName HasItemBuildDetails -NotePropertyValue ($hasItemBuilds -and $hasItemBuildDetails)
+    $data | Add-Member -NotePropertyName HasItemBuildIds -NotePropertyValue ($hasItemBuilds -and $hasItemBuildIds)
     $hasIcons = $Key -eq 'catalog' -and [bool]($data.names.PSObject.Properties |
         Where-Object { Get-KitValue $_.Value 'icon' } | Select-Object -First 1)
     $data | Add-Member -NotePropertyName HasAugmentIconMetadata -NotePropertyValue $hasIcons
@@ -108,13 +145,14 @@ function Test-NewerKitSnapshot($Candidate, $Current) {
     if ($Candidate.build -ne $Current.build -or $Candidate.revision -ne $Current.revision) { return $false }
 
     $addedMetadata = $false
-    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata') {
+    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata','HasItemBuilds','HasItemBuildDetails','HasItemBuildIds') {
         $previous = Get-KitValue $Current $field
         $updated = Get-KitValue $Candidate $field
         if ($previous -and !$updated) { return $false }
         if ($updated -and !$previous) { $addedMetadata = $true }
     }
-    return $addedMetadata
+    return $addedMetadata -or ($Candidate.HasItemBuilds -and $Current.HasItemBuilds -and
+        $Candidate.itemBuilds.Count -gt 0 -and $Current.itemBuilds.Count -eq 0)
 }
 
 function Get-KitSnapshot([string]$Key = 'catalog') {

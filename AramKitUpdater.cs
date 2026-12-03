@@ -19,6 +19,9 @@ public sealed class AramKitDownload
 public sealed class AramKitUpdater : IDisposable
 {
     private const int MaxJsonSize = 8 * 1024 * 1024;
+    private const int MaxItemIconSize = 65536;
+    private static readonly Uri DataDragon = new Uri("https://ddragon.leagueoflegends.com/");
+    private static readonly byte[] PngSignature = { 137, 80, 78, 71, 13, 10, 26, 10 };
     private readonly HttpClient client = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false,
@@ -41,6 +44,9 @@ public sealed class AramKitUpdater : IDisposable
 
     private Release release;
     private DateTime nextManifestCheck;
+    private string itemResourcePath;
+    private Dictionary<string, object> itemResources;
+    private readonly Dictionary<string, string> itemVersions = new Dictionary<string, string>();
 
     public async Task<AramKitDownload> CheckAsync(string championId, string catalogRevision,
         string championRevision, CancellationToken cancellation)
@@ -83,9 +89,241 @@ public sealed class AramKitUpdater : IDisposable
             var snapshot = Snapshot();
             snapshot["championId"] = championId;
             snapshot["rows"] = ReadRows(Object(detail["augments"]));
+            try
+            {
+                if (itemResourcePath != release.Resources)
+                {
+                    itemResources = await FetchAsync(release.Resources + "/ko-KR/resources/items.json", serializer, cancellation)
+                        .ConfigureAwait(false);
+                    itemResourcePath = release.Resources;
+                }
+                snapshot["itemBuilds"] = ReadItemBuilds(detail, itemResources);
+                snapshot["itemBuildSchema"] = 1;
+            }
+            catch (HttpRequestException) { }
+            catch (TaskCanceledException) { cancellation.ThrowIfCancellationRequested(); }
+            catch (InvalidDataException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
             result.ChampionJson = serializer.Serialize(snapshot);
         }
         return result;
+    }
+
+    internal static object[] ReadItemBuilds(Dictionary<string, object> detail, Dictionary<string, object> names)
+    {
+        var filtered = Child(Child(detail, "builds"), "filtered");
+        object archetypes;
+        if (filtered == null || !filtered.TryGetValue("archetypes", out archetypes) ||
+            !(archetypes is object[]) || names == null || names.Count == 0)
+            throw new InvalidDataException("Missing ARAMKit item build data.");
+
+        bool missingItemNames = false;
+        var groups = new List<List<Dictionary<string, object>>>();
+        foreach (var archetype in Rows(filtered, "archetypes"))
+        {
+            var routes = new List<Dictionary<string, object>>();
+            foreach (var profile in Rows(archetype, "profiles"))
+            {
+                foreach (var route in Rows(profile, "routes"))
+                {
+                    int sampleCount;
+                    if (!Int32.TryParse(Text(route, "sampleCount"), NumberStyles.None, CultureInfo.InvariantCulture, out sampleCount) ||
+                        sampleCount <= 0) continue;
+
+                    var ids = Rows(route, "purchaseOrder").Select(item => Text(item, "id")).ToArray();
+                    if (ids.Length != 3 || ids.Distinct().Count() != 3 || ids.Any(id => !IsItemId(id))) continue;
+                    var items = ids.Select(id => Child(names, id)).ToArray();
+                    if (items.Any(item => item == null || Text(item, "name").Length == 0))
+                    {
+                        missingItemNames = true;
+                        continue;
+                    }
+
+                    var later = ReadLaterItems(route, names, ids);
+                    routes.Add(new Dictionary<string, object>
+                    {
+                        { "archetype", Text(archetype, "key") },
+                        { "sampleCount", sampleCount },
+                        { "items", items.Select(item => Text(item, "name")).ToArray() },
+                        { "itemIds", ids },
+                        { "laterItems", later.Select(item => item.Value).ToArray() },
+                        { "laterItemIds", later.Select(item => item.Key).ToArray() }
+                    });
+                }
+            }
+            if (routes.Count > 0) groups.Add(routes.OrderByDescending(route => (int)route["sampleCount"]).ToList());
+        }
+
+        if (groups.Count == 0 && missingItemNames)
+            throw new InvalidDataException("Missing item names for ARAMKit build routes.");
+
+        // Show common purchase orders from distinct build styles before variants of the same style.
+        return groups.Select(group => group[0]).OrderByDescending(route => (int)route["sampleCount"])
+            .Concat(groups.SelectMany(group => group.Skip(1)).OrderByDescending(route => (int)route["sampleCount"]))
+            .GroupBy(route => String.Join("|", (string[])route["itemIds"])).Select(group => group.First())
+            .Take(3).Cast<object>().ToArray();
+    }
+
+    private static KeyValuePair<string, string>[] ReadLaterItems(Dictionary<string, object> route,
+        Dictionary<string, object> names, string[] coreIds)
+    {
+        return Rows(route, "laterItems")
+            .Select(row =>
+            {
+                var item = Child(row, "item");
+                var id = item == null ? String.Empty : Text(item, "id");
+                var metadata = Child(names, id);
+                int sampleCount;
+                Int32.TryParse(Text(row, "sampleCount"), NumberStyles.None, CultureInfo.InvariantCulture, out sampleCount);
+                return new { Id = id, Name = metadata == null ? String.Empty : Text(metadata, "name"), SampleCount = sampleCount };
+            })
+            .Where(item => item.SampleCount > 0 && IsItemId(item.Id) && item.Name.Length > 0 && !coreIds.Contains(item.Id))
+            .OrderByDescending(item => item.SampleCount)
+            .GroupBy(item => item.Id).Select(group => group.First())
+            .Take(3)
+            .Select(item => new KeyValuePair<string, string>(item.Id, item.Name))
+            .ToArray();
+    }
+
+    private static bool IsItemId(string id)
+    {
+        return Regex.IsMatch(id, @"\A[1-9][0-9]{0,6}\z");
+    }
+
+    public Task<Dictionary<string, byte[]>> ReadItemIconsAsync(string patch, string[] ids, string cacheFolder,
+        CancellationToken cancellation)
+    {
+        // Disk reads and writes can block, even when HTTP completes from cache.
+        return Task.Run(async () =>
+        {
+            var icons = new Dictionary<string, byte[]>();
+            if (!Regex.IsMatch(patch, @"\A[0-9]{1,3}\.[0-9]{1,3}\z")) return icons;
+
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                budget.CancelAfter(TimeSpan.FromSeconds(12));
+                string version = await ResolveItemVersionAsync(patch, cacheFolder, budget.Token).ConfigureAwait(false);
+                if (version == null) return icons;
+                var requested = ids.Where(IsItemId).Distinct().Take(18).ToArray();
+                string folder = String.IsNullOrEmpty(cacheFolder) ? null : Path.Combine(cacheFolder, version);
+                foreach (string id in requested)
+                {
+                    if (folder == null) break;
+                    var image = ReadCachedItemIcon(Path.Combine(folder, id + ".png"));
+                    if (image != null) icons[id] = image;
+                }
+                foreach (string id in requested)
+                {
+                    if (icons.ContainsKey(id)) continue;
+                    if (budget.IsCancellationRequested) break;
+                    try
+                    {
+                        var uri = new Uri(DataDragon, "cdn/" + version + "/img/item/" + id + ".png");
+                        using (var response = await client.GetAsync(uri, budget.Token).ConfigureAwait(false))
+                        {
+                            if (!response.IsSuccessStatusCode) continue;
+                            var image = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                            if (!IsItemIcon(image)) continue;
+                            icons[id] = image;
+                            if (folder != null) CacheItemIcon(folder, id + ".png", image);
+                        }
+                    }
+                    catch (HttpRequestException) { }
+                    catch (TaskCanceledException) { }
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            return icons;
+        }, cancellation);
+    }
+
+    private async Task<string> ResolveItemVersionAsync(string patch, string cacheFolder, CancellationToken cancellation)
+    {
+        string version;
+        if (itemVersions.TryGetValue(patch, out version)) return version;
+        var pattern = @"\A" + Regex.Escape(patch) + @"\.[0-9]{1,5}\z";
+        try
+        {
+            using (var response = await client.GetAsync(new Uri(DataDragon, "api/versions.json"), cancellation).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                var versions = new JavaScriptSerializer().DeserializeObject(
+                    await response.Content.ReadAsStringAsync().ConfigureAwait(false)) as object[];
+                version = (versions ?? new object[0]).OfType<string>()
+                    .FirstOrDefault(value => Regex.IsMatch(value, pattern));
+                if (version != null) itemVersions[patch] = version;
+                return version;
+            }
+        }
+        catch (HttpRequestException) { }
+        catch (TaskCanceledException) { }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+
+        if (String.IsNullOrEmpty(cacheFolder)) return null;
+        try
+        {
+            return Directory.EnumerateDirectories(cacheFolder).Select(Path.GetFileName)
+                .Where(value => Regex.IsMatch(value, pattern))
+                .OrderByDescending(value => new Version(value)).FirstOrDefault();
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static bool IsItemIcon(byte[] image)
+    {
+        return image.Length >= 33 && image.Length <= MaxItemIconSize &&
+            PngSignature.SequenceEqual(image.Take(8)) &&
+            image[16] == 0 && image[17] == 0 && image[18] == 0 && image[19] > 0 && image[19] <= 128 &&
+            image[20] == 0 && image[21] == 0 && image[22] == 0 && image[23] > 0 && image[23] <= 128;
+    }
+
+    private static byte[] ReadCachedItemIcon(string path)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > MaxItemIconSize) return null;
+            var image = File.ReadAllBytes(path);
+            return IsItemIcon(image) ? image : null;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static void CacheItemIcon(string folder, string name, byte[] image)
+    {
+        string path = Path.Combine(folder, name);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(temporary, image);
+            if (File.Exists(path)) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static Dictionary<string, object> Child(Dictionary<string, object> parent, string key)
+    {
+        object value;
+        return parent != null && parent.TryGetValue(key, out value) ? value as Dictionary<string, object> : null;
+    }
+
+    private static IEnumerable<Dictionary<string, object>> Rows(Dictionary<string, object> parent, string key)
+    {
+        object value;
+        var rows = parent != null && parent.TryGetValue(key, out value) ? value as object[] : null;
+        return (rows ?? new object[0]).OfType<Dictionary<string, object>>();
     }
 
     private Dictionary<string, object> Snapshot()

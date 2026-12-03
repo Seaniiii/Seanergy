@@ -56,8 +56,10 @@ foreach ($row in @($candidateCards,$benchCards,$teamCards)) {
     $row.AutoScroll = $true
 }
 $benchCards.WrapContents = $true
+$pickerItemBuilds = New-ItemBuildPanel $pickerWidth
+$pickerItemBuilds.Panel.Left = 32
 $pickerPanel.Controls.AddRange([Windows.Forms.Control[]]@(
-    $pickerTitle,$pickerNotice,$pickerCountdown,$spellPanel,$benchTitle,$candidateCards,$benchCards,$teamTitle,$teamCards
+    $pickerTitle,$pickerNotice,$pickerCountdown,$spellPanel,$benchTitle,$candidateCards,$benchCards,$teamTitle,$teamCards,$pickerItemBuilds.Panel
 ))
 $pickerTips = [Windows.Forms.ToolTip]::new()
 
@@ -431,7 +433,8 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     $spellPanel.Top = $y
     if ($Snapshot.CanChooseSpells) { $y = $spellPanel.Bottom }
     if ($hasTeam) { $y = [Math]::Max($y,$teamCards.Bottom) }
-    $y += 18
+    $pickerItemBuilds.Panel.Top = $y + 16
+    $y = $pickerItemBuilds.Panel.Bottom + 18
     $desktop = Get-DesignWorkingArea $form
     $chromeHeight = $form.Height - $form.ClientSize.Height
     $pickerPanel.Height = [Math]::Min($y, [Math]::Max(100,($desktop.Height - $pickerPanel.Top - $chromeHeight - 16)))
@@ -475,5 +478,9 @@ function Update-ChampionPicker {
         $pickerCountdown.Text = ''
     }
     Update-ChampionPickerSpells $now
+    $snapshot = $state.Snapshot
+    $pickerItemBuilds.Panel.Visible = [bool]$snapshot
+    $championId = if ($snapshot -and $snapshot.CurrentChampionId -gt 0) { [string]$snapshot.CurrentChampionId } else { '' }
+    Set-ItemBuildPanel $pickerItemBuilds $championId
     Set-ChampionPickerEnabled
 }
