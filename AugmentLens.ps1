@@ -38,6 +38,7 @@ public sealed class AugmentWindow : Form {
     [DllImport("user32.dll")]
     static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
+    public static IntPtr UseDesignCoordinates() { return SetThreadDpiAwarenessContext(new IntPtr(-5)); }
     public static IntPtr UsePhysicalScreenCoordinates() {
         return SetThreadDpiAwarenessContext(new IntPtr(-4));
     }
@@ -494,6 +495,8 @@ if ($SelfTest) {
     } finally { $graphics.Dispose(); $font.Dispose(); $image.Dispose() }
 }
 
+Add-Type -Path (Join-Path $PSScriptRoot 'SeanergyControls.cs') -ReferencedAssemblies System.dll,System.Drawing.dll,System.Windows.Forms.dll
+
 function Color([string]$Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
 function New-Label([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H, [int]$Size, [string]$Tint, [switch]$Bold) {
     $label = New-Object Windows.Forms.Label
@@ -506,13 +509,14 @@ function New-Label([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H, [int]$Size
 }
 
 function New-Button([string]$Text, [int]$X, [int]$W, [bool]$Primary) {
-    $button = New-Object Windows.Forms.Button
+    $button = New-Object SeanergyButton
     $button.SetBounds($X,162,$W,36)
     $button.Text = $Text
     $button.Cursor = [Windows.Forms.Cursors]::Hand
     $button.FlatStyle = 'Flat'
-    $button.FlatAppearance.BorderColor = Color '#365064'
-    if ($Primary) { $button.BackColor = Color '#82E6C5'; $button.ForeColor = Color '#102422' }
+    $button.FlatAppearance.BorderSize = 0
+    $button.FlatAppearance.MouseOverBackColor = if ($Primary) { Color '#A1EBD4' } else { Color '#344653' }
+    if ($Primary) { $button.BackColor = Color '#88E3C4'; $button.ForeColor = Color '#102422' }
     else { $button.BackColor = Color '#1B2B39'; $button.ForeColor = Color '#E7F2F6' }
     return $button
 }
@@ -526,30 +530,76 @@ function New-Button([string]$Text, [int]$X, [int]$W, [bool]$Primary) {
 $form = New-Object AugmentWindow
 $form.Text = 'Seanergy'
 $form.Font = New-Object Drawing.Font('Malgun Gothic', 10)
-$form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
-$form.ClientSize = New-Object Drawing.Size(730, 285)
+# WinForms uses 96-DPI design units for the main window; the physical overlay has its own DPI context.
+function Get-DesignWorkingArea($Window) {
+    $context = [AugmentWindow]::UseDesignCoordinates()
+    try {
+        if ($Window) { return [Windows.Forms.Screen]::FromControl($Window).WorkingArea }
+        return [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    } finally { [AugmentWindow]::RestoreScreenCoordinates($context) }
+}
+$initialDpiContext = [AugmentWindow]::UseDesignCoordinates()
+$desktop = Get-DesignWorkingArea
+$uiWidth = [Math]::Min(960,[Math]::Max(620,$desktop.Width - 20))
+$form.AutoScaleMode = 'None'
+$form.ClientSize = [Drawing.Size]::new([Math]::Min($uiWidth,$desktop.Width - 20),[Math]::Min(396,$desktop.Height - 42))
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
-$form.BackColor = Color '#0E1924'
+$form.BackColor = Color '#101923'
 $form.ForeColor = Color '#F2F7FA'
+# Fix the window's DPI context before constructing child controls.
+$null = $form.Handle
+[AugmentWindow]::RestoreScreenCoordinates($initialDpiContext)
 $homePanel = [Windows.Forms.Panel]::new()
 $homePanel.Dock = 'Fill'
+$homePanel.AutoScroll = $true
 $form.Controls.Add($homePanel)
-$launcherPath = Join-Path $PSScriptRoot 'Seanergy.exe'
 $brandImage = $null
-if ([IO.File]::Exists($launcherPath)) {
-    $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($launcherPath)
-    $brandImage = $form.Icon.ToBitmap()
+$iconPath = Join-Path $PSScriptRoot 'Seanergy.ico'
+if ([IO.File]::Exists($iconPath)) {
+    $form.Icon = [Drawing.Icon]::new($iconPath,64,64)
+    $markPath = Join-Path $PSScriptRoot 'Seanergy-mark.png'
+    $brandImage = if ([IO.File]::Exists($markPath)) { [Drawing.Image]::FromFile($markPath) } else { $form.Icon.ToBitmap() }
     $brandMark = [Windows.Forms.PictureBox]::new()
-    $brandMark.SetBounds(23,20,41,41)
-    $brandMark.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
+    $brandMark.SetBounds(23,8,42,42)
+    $brandMark.SizeMode = 'Zoom'
     $brandMark.Image = $brandImage
     $homePanel.Controls.Add($brandMark)
 }
+$homePanel.Controls.Add((New-Label 'Seanergy' 73 11 130 41 18 '#F4F7F7' -Bold))
+$phaseLine = [Windows.Forms.Panel]::new()
+$phaseLine.SetBounds(0,57,$uiWidth,1)
+$phaseLine.BackColor = Color '#364955'
+$homePanel.Controls.Add($phaseLine)
+$stages = [ordered]@{
+    '대기' = New-Label '대기' 199 17 40 28 10 '#C3D0D7'
+    '챔피언 선택' = New-Label '챔피언 선택' 254 17 85 28 10 '#C3D0D7'
+    '인게임' = New-Label '인게임' 352 17 56 28 10 '#C3D0D7'
+}
+foreach ($stage in $stages.Values) {
+    $stage.TextAlign = 'MiddleCenter'
+    $homePanel.Controls.Add($stage)
+}
+foreach ($x in 240,340) { $homePanel.Controls.Add((New-Label '›' $x 20 13 22 10 '#93A9B6')) }
+$phaseMarker = [Windows.Forms.Panel]::new()
+$phaseMarker.BackColor = Color '#88E3C4'
+$homePanel.Controls.Add($phaseMarker)
+function Set-StageIndicator([string]$Name) {
+    $stage = $stages[$Name]
+    if ($phaseMarker.Left -eq $stage.Left -and $phaseMarker.Width -eq $stage.Width) { return }
+    foreach ($item in $stages.Values) {
+        $item.ForeColor = if ($item -eq $stage) { Color '#F4F7F7' } else { Color '#A5B8C3' }
+    }
+    $phaseMarker.SetBounds($stage.Left,54,$stage.Width,3)
+    $stage.AccessibleDescription = '현재 경기 단계'
+    foreach ($item in $stages.Values) { if ($item -ne $stage) { $item.AccessibleDescription = '' } }
+}
+Set-StageIndicator '대기'
 $nicknamePending = '롤 로그인 대기 중'
-$nicknameLeft = if ($brandImage) { 74 } else { 24 }
-$nicknameLabel = New-Label $nicknamePending $nicknameLeft 18 (706-$nicknameLeft) 48 24 '#F2F7FA' -Bold
+$idLeft = [Math]::Max(415,$uiWidth-405)
+$nicknameLabel = New-Label $nicknamePending $idLeft 15 ($uiWidth-190-$idLeft) 34 11 '#C3D0D7'
+$nicknameLabel.TextAlign = 'MiddleRight'
 $nicknameLabel.AutoEllipsis = $true
 $nicknameLabel.UseMnemonic = $false
 $homePanel.Controls.Add($nicknameLabel)
@@ -557,15 +607,14 @@ $copyIdButton = New-Button '⧉' 0 36 $false
 $copyIdButton.Font = New-Object Drawing.Font('Segoe UI Symbol', 14)
 $copyIdButton.Size = [Drawing.Size]::new(36, 32)
 $copyIdButton.AccessibleName = '라이엇 ID 복사'
+$copyIdButton.SetBounds(($uiWidth-181),14,35,32)
 $copyIdButton.Visible = $false
 $homePanel.Controls.Add($copyIdButton)
 $copyIdTip = [Windows.Forms.ToolTip]::new()
 $copyIdTip.SetToolTip($copyIdButton, '라이엇 ID 복사')
 $statsGroup = [Windows.Forms.Panel]::new()
-$statsGroup.SetBounds(24,73,682,143)
-$statsGroup.BackColor = Color '#152331'
-$homePanel.Controls.Add($statsGroup)
-$monitorStatus = New-Label '자동 감지 준비 중' 16 50 650 26 10 '#82E6C5' -Bold
+$statsGroup.BackColor = Color '#1B2A36'
+$monitorStatus = New-Label '자동 감지 준비 중' 16 50 650 26 10 '#88E3C4' -Bold
 $statsGroup.Controls.Add($monitorStatus)
 $autoAcceptOption = [Windows.Forms.CheckBox]::new()
 $autoAcceptOption.Text = '매칭 자동 수락'
@@ -598,9 +647,7 @@ foreach ($button in @($acceptMatchButton,$declineMatchButton,$startMatchButton,$
     $button.Visible = $false
     $button.Enabled = $false
 }
-$homePanel.Controls.AddRange([Windows.Forms.Control[]]@($autoAcceptOption,$matchLabel,$acceptMatchButton,
-    $declineMatchButton,$startMatchButton,$stopMatchButton,$launchLeagueButton))
-$statsGroup.Controls.Add((New-Label '챔피언 통계' 16 13 100 25 10 '#F0CE88' -Bold))
+$statsGroup.Controls.Add((New-Label '챔피언 통계' 16 13 100 25 10 '#F4F7F7' -Bold))
 $championInput = [Windows.Forms.TextBox]::new()
 $championInput.SetBounds(118,10,195,29)
 $championInput.BackColor = Color '#172634'
@@ -610,22 +657,56 @@ $statsButton = New-Button '통계 열기' 325 112 $true
 $statsButton.Top = 6
 $statsGroup.Controls.AddRange([Windows.Forms.Control[]]@($championInput,$statsButton))
 $statsGroup.Controls.Add((New-Label '입력 후 Enter' 452 13 210 24 9 '#AEBDC8'))
-$rarityTint = @{ silver='#B9CAD5'; gold='#FFD08A'; prismatic='#DBACFF' }
-
-function Get-CardStatsText($Entry, $ChampionEntry) {
-    if ($script:activeChampion -and $script:activeChampion.Entries.Count) {
-        if (!$ChampionEntry) { return '챔피언 집계 없음' }
-        $record = $ChampionEntry.Stats
-        $rank = $ChampionEntry.Rank
-        $win = Get-KitValue $record 'winRate'
-        $pick = Format-StatsRate (Get-KitValue $record 'pickRate') (Get-KitValue $record 'sampleCount')
-        $rankText = if ($null -eq $rank) { '—' } else { '{0}위' -f $rank }
-        $winText = if ($null -eq $win) { '—' } else { '{0:P1}' -f $win }
-        return "$rankText · 승률 $winText" + [Environment]::NewLine + "픽률 $pick"
-    }
-    if ($Entry) { return '전체 픽률 {0:P2}' -f [double]$Entry.pickRate }
-    return '집계 없음'
+$toolsPanel = [Windows.Forms.Panel]::new()
+$toolsPanel.SetBounds(0,60,$uiWidth,335)
+$toolsPanel.BackColor = $form.BackColor
+$homePanel.Controls.Add($toolsPanel)
+$toolsPanel.Controls.Add((New-Label '무작위 총력전  /  아수라장' 32 8 400 24 10 '#C3D0D7'))
+$lobbyTitle = New-Label '경기 대기' 30 34 400 46 24 '#F4F7F7' -Bold
+$toolsPanel.Controls.Add($lobbyTitle)
+$toolsPanel.Controls.Add($statsGroup)
+$statsGroup.SetBounds(32,94,($uiWidth-64),143)
+foreach ($control in @($autoAcceptOption,$matchLabel,$startMatchButton,$stopMatchButton,$launchLeagueButton,$acceptMatchButton,$declineMatchButton)) {
+    $toolsPanel.Controls.Add($control)
+    $control.Top += 32
+    if ($control -ne $autoAcceptOption) { $control.Left += $uiWidth-740 }
 }
+$statsButton.FlatAppearance.BorderSize = 1
+$statsButton.BackColor = Color '#263846'
+$statsButton.ForeColor = Color '#F4F7F7'
+$statsButton.FlatAppearance.MouseOverBackColor = Color '#344653'
+$utilityButton = New-Button '통계 · 매칭' 0 120 $false
+$utilityButton.SetBounds(($uiWidth-140),12,108,34)
+$utilityButton.Visible = $false
+$homePanel.Controls.Add($utilityButton)
+$championInput.TabIndex = 0
+$statsButton.TabIndex = 1
+$utilityButton.Add_Click({
+    $toolsPanel.Visible = !$toolsPanel.Visible
+    $pickerPanel.Enabled = $liveStatsPanel.Enabled = !$toolsPanel.Visible
+    if ($toolsPanel.Visible) {
+        $toolsPanel.Height = [Math]::Max(335,$form.ClientSize.Height-$toolsPanel.Top)
+        $toolsPanel.BringToFront()
+    }
+    $utilityButton.Text = if ($toolsPanel.Visible) { '돌아가기' } else { '통계 · 매칭' }
+})
+
+function Update-StageChrome {
+    $active = $pickerPanel.Visible -or $liveStatsPanel.Visible
+    if ($pickerPanel.Visible) { Set-StageIndicator '챔피언 선택' }
+    elseif ($liveStatsPanel.Visible) { Set-StageIndicator '인게임' }
+    else { Set-StageIndicator '대기' }
+    $toolsPanel.Height = 335
+    $toolsPanel.Visible = !$active
+    $pickerPanel.Enabled = $liveStatsPanel.Enabled = $true
+    $utilityButton.Visible = $active
+    $utilityButton.Text = '통계 · 매칭'
+}
+$form.Add_ClientSizeChanged({
+    if ($utilityButton.Visible -and $toolsPanel.Visible) {
+        $toolsPanel.Height = [Math]::Max(335,$form.ClientSize.Height-$toolsPanel.Top)
+    }
+})
 
 $status = New-Label '챔피언 선택 대기 중 · 필요하면 이름을 직접 입력할 수 있어요.' 16 79 650 25 10 '#BBD0DC'
 $statsGroup.Controls.Add($status)
@@ -634,13 +715,13 @@ $statsGroup.Controls.Add($kitSourceLabel)
 . (Join-Path $PSScriptRoot 'ChampionPicker.ps1')
 
 $liveStatsPanel = [Windows.Forms.Panel]::new()
-$liveStatsPanel.SetBounds(24,277,682,502)
-$liveStatsPanel.BackColor = Color '#152331'
+$liveStatsPanel.SetBounds(32,75,($uiWidth-64),530)
+$liveStatsPanel.BackColor = Color '#1B2A36'
 $liveStatsPanel.AutoScroll = $true
 $liveStatsPanel.Visible = $false
 $homePanel.Controls.Add($liveStatsPanel)
-$liveStatsTitle = New-Label '내 능력치' 16 11 230 28 12 '#F0CE88' -Bold
-$liveStatsStatus = New-Label '' 300 11 366 28 9 '#AEBDC8'
+$liveStatsTitle = New-Label '내 능력치' 16 8 230 42 21 '#F4F7F7' -Bold
+$liveStatsStatus = New-Label '' 260 11 ($liveStatsPanel.Width-284) 28 9 '#AEBDC8'
 $liveStatsStatus.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 $liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($liveStatsTitle,$liveStatsStatus))
 $liveStatFields = @(
@@ -659,30 +740,31 @@ $liveStatFields = @(
     @{ Key='armorPenetrationFlat'; Label='방어구 관통력'; Format='0.#'; Ratio='armorPenetrationPercent'; Lethality='physicalLethality' }
     @{ Key='tenacity'; Label='강인함'; Format="0.#'%'" }
 )
+$liveColumn = [int](($liveStatsPanel.Width-48)/5)
 for ($i = 0; $i -lt $liveStatFields.Count; $i++) {
     $field = $liveStatFields[$i]
-    $x = 16 + 132 * ($i % 5)
-    $y = 44 + 57 * [int][Math]::Floor($i / 5)
-    $caption = New-Label $field.Label $x $y 125 20 9 '#B4C6D7'
-    $field.ValueLabel = New-Label '—' $x ($y + 20) 125 28 12 '#F2F7FA' -Bold
+    $x = 16 + $liveColumn * ($i % 5)
+    $y = 60 + 57 * [int][Math]::Floor($i / 5)
+    $caption = New-Label $field.Label $x $y ($liveColumn-8) 20 9 '#B4C6D7'
+    $field.ValueLabel = New-Label '—' $x ($y + 20) ($liveColumn-8) 28 $(if ($liveColumn -lt 120) { 11 } else { 12 }) '#F2F7FA' -Bold
     $liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$field.ValueLabel))
 }
 
 $liveTeams = [ordered]@{
     ORDER=@{ Title='블루팀'; Tint='#83CFFF'; Left=16; Cards=@() }
-    CHAOS=@{ Title='퍼플팀'; Tint='#D4ABFF'; Left=344; Cards=@() }
+    CHAOS=@{ Title='퍼플팀'; Tint='#D4ABFF'; Left=([int]($liveStatsPanel.Width/2)); Cards=@() }
 }
 foreach ($team in $liveTeams.Values) {
-    $team.Heading = New-Label $team.Title $team.Left 218 316 26 12 $team.Tint -Bold
+    $team.Heading = New-Label $team.Title $team.Left 241 ([int]($liveStatsPanel.Width/2)-32) 26 12 $team.Tint -Bold
     $liveStatsPanel.Controls.Add($team.Heading)
     for ($i = 0; $i -lt 5; $i++) {
         $card = [Windows.Forms.Panel]::new()
-        $card.SetBounds($team.Left,(249 + 49 * $i),316,44)
-        $card.BackColor = Color '#1D2D3D'
+        $card.SetBounds($team.Left,(280 + 49 * $i),([int]($liveStatsPanel.Width/2)-32),44)
+        $card.BackColor = Color '#233440'
         $portrait = [Windows.Forms.PictureBox]::new()
         $portrait.SetBounds(8,6,32,32)
         $portrait.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
-        $name = New-Label '—' 48 0 258 44 9 '#E7F2F6' -Bold
+        $name = New-Label '—' 48 0 ($card.Width-54) 44 9 '#E7F2F6' -Bold
         $name.TextAlign = [Drawing.ContentAlignment]::MiddleLeft
         $name.AutoEllipsis = $true
         $card.Controls.AddRange([Windows.Forms.Control[]]@($portrait,$name))
@@ -690,6 +772,9 @@ foreach ($team in $liveTeams.Values) {
         $team.Cards += @{ Panel=$card; Portrait=$portrait; Name=$name }
     }
 }
+
+$pickerPanel.Add_VisibleChanged({ Update-StageChrome })
+$liveStatsPanel.Add_VisibleChanged({ Update-StageChrome })
 
 function Set-LiveStatsValues($Snapshot, [string]$Message) {
     $liveStatsStatus.Text = $Message
@@ -738,7 +823,7 @@ function Set-LiveTeams($Players) {
                 $pickerTips.SetToolTip($slot.Name,$tip)
             }
             $slot.Name.ForeColor = if ($mine) { Color $row.Tint } else { Color '#E7F2F6' }
-            $slot.Panel.BackColor = if ($mine) { Color '#263E50' } else { Color '#1D2D3D' }
+            $slot.Panel.BackColor = if ($mine) { Color '#263E50' } else { Color '#233440' }
             $portrait = Get-ChampionPickerPortrait $champion 32
             if ($slot.Portrait.Image -ne $portrait) { $slot.Portrait.Image = $portrait }
         }
@@ -826,77 +911,50 @@ $indicator.FormBorderStyle = 'None'
 $indicator.StartPosition = 'Manual'
 $indicator.TopMost = $true
 $indicator.ShowInTaskbar = $false
-$indicator.BackColor = Color '#0E1924'
-$indicator.Opacity = 0.96
-$indicator.Height = 76
-$table = New-Object Windows.Forms.TableLayoutPanel
-$table.Dock = 'Fill'
-$table.ColumnCount = 4
-$table.RowCount = 1
-$table.Padding = [Windows.Forms.Padding]::new(4)
-$indicator.Controls.Add($table)
-$indicatorCards = @(for ($i = 0; $i -lt 4; $i++) {
-    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 25))
-    $label = New-Label '' 0 0 100 64 10 '#F2F7FA' -Bold
-    $label.BackColor = Color '#192937'
-    $label.Dock = 'Fill'
-    $label.Margin = [Windows.Forms.Padding]::new(2)
-    $label.Padding = [Windows.Forms.Padding]::new(8,6,8,6)
-    $label.TextAlign = 'MiddleCenter'
-    $table.Controls.Add($label, $i, 0)
-    $label
+# Keep the overlay ineligible for focus even during WinForms show/hide transitions.
+$indicator.Enabled = $false
+$indicator.BackColor = [Drawing.Color]::Magenta
+$indicator.TransparencyKey = $indicator.BackColor
+$indicatorCards = @(for ($i=0;$i -lt 4;$i++) {
+    $plate = [SeanergyOfferPlate]::new()
+    $indicator.Controls.Add($plate)
+    $plate
 })
 
-function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game) {
+function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null) {
+    if ($Names.Count -notin 3,4) { return }
+    if (!$Layout) { $Layout = [OfferScreen]::ModernLayout($Game.Size,$Names.Count,$false) }
     $shared = Get-KitSnapshot
-    $table.ColumnStyles[3].Width = if ($Names.Count -eq 4) { 25 } else { 0 }
-    for ($i = 0; $i -lt $Names.Count; $i++) {
-        $name = $Names[$i]
-        $key = Normalize-CardName $name
-        $row = $script:catalog.Entries[$key]
-        $kitEntry = $script:kitAugmentNames[$key]
-        $championEntry = if ($script:activeChampion) { $script:activeChampion.Entries[$key] }
-        $label = $indicatorCards[$i]
-        if ($row -or $kitEntry -or $championEntry) {
-            $kind = if ($championEntry) { $championEntry.Rarity } elseif ($kitEntry) { $kitEntry.rarity } else { $row.rarity }
-            $overall = if ($shared -and $kitEntry) { $shared.ById[$kitEntry.id] }
-            $label.Text = $name + [Environment]::NewLine + (Get-CardStatsText $overall $championEntry)
-            $label.ForeColor = if ($kind -and $rarityTint.ContainsKey($kind)) { Color $rarityTint[$kind] } else { Color '#F2F7FA' }
-        } else {
-            $label.Text = '인식 못 함'
-            $label.ForeColor = Color '#AEBDC8'
-        }
-    }
     $previousCoordinates = [AugmentWindow]::UsePhysicalScreenCoordinates()
     try {
-        $screen = [Windows.Forms.Screen]::FromRectangle($Game).Bounds
-        $area = [Drawing.Rectangle]::Intersect($Game,$screen)
-        $inset = 24
-        if ($area.Width -le 2 * $inset -or $area.Height -le 2 * $inset) { $area = $Game }
-        $width = [Math]::Min(260 * $Names.Count, $area.Width - 2 * $inset)
-        $indicator.Width = $width
-        $table.PerformLayout()
-
-        $rowHeight = 0
-        for ($i = 0; $i -lt $Names.Count; $i++) {
-            $label = $indicatorCards[$i]
-            $content = $label.GetPreferredSize([Drawing.Size]::new($label.Width,0))
-            $rowHeight = [Math]::Max($rowHeight, $content.Height + $label.Margin.Vertical)
+        $area = [Drawing.Rectangle]::Intersect($Game,[Windows.Forms.SystemInformation]::VirtualScreen)
+        if ($area.Width -lt 48 -or $area.Height -lt 48) { $area = $Game }
+        $width = [int][Math]::Min(288,[Math]::Min($Layout.Spacing-8,$area.Width/$Names.Count-4))
+        $height = if ($width -lt 196) { 96 } elseif ($width -lt 276) { 80 } else { 74 }
+        $top = [Math]::Min($area.Top+[int]($area.Height*.06), $Game.Top+[OfferScreen]::BorderBand($Game.Size).Top-$height-8)
+        if ($top -lt $area.Top+4) { $top=$area.Bottom-$height-8 }
+        $indicator.SetBounds($area.Left,$top,$area.Width,$height)
+        for ($i=0;$i -lt $indicatorCards.Count;$i++) {
+            $plate=$indicatorCards[$i]
+            $plate.Visible=$i -lt $Names.Count
+            if ($i -ge $Names.Count) { continue }
+            $key=Normalize-CardName $Names[$i]
+            $entry=$script:kitAugmentNames[$key]
+            $local=$script:catalog.Entries[$key]
+            $known=$entry -or $local
+            $plate.Text=if ($known) { $Names[$i] } else { '인식 못 함' }
+            $kind=if ($entry) { $entry.rarity } elseif ($local) { $local.rarity }
+            $plate.Rarity=switch ($kind) { silver {'◇ 실버'} gold {'◇ 골드'} prismatic {'◇ 프리즘'} default {''} }
+            $record=if ($shared -and $entry) { $shared.ById[$entry.id] }
+            $plate.Pick=if ($record) { '{0:P2}' -f $record.pickRate } else { '—' }
+            $plate.Sample=if (!$record) { '—' } elseif ($record.sampleCount -lt $lowSampleThreshold) { '⚠ {0:N0}' -f $record.sampleCount } else { '{0:N0}' -f $record.sampleCount }
+            $plate.AccessibleName="$($plate.Text) $($plate.Rarity) 전체 픽률 $($plate.Pick) 표본 $($plate.Sample)"
+            $x=[int]($Game.Left+$Layout.Center($Game.Size,$i)-$area.Left-$width/2)
+            $plate.SetBounds($x,0,$width,$height)
+            $plate.Invalidate()
         }
-        $height = $rowHeight + $table.Padding.Vertical + 8
-        $left = [int]($area.Left + ($area.Width - $width) / 2)
-        $borderTop = $Game.Top + [OfferScreen]::BorderBand($Game.Size).Top
-        $preferredTop = $area.Top + [Math]::Max($inset, [int]($area.Height * .045))
-        $top = [Math]::Min($preferredTop, $borderTop - 8 - $height)
-        if ($top -lt $area.Top + $inset) {
-            # Keep the overlay clear of the captured cards in shorter windows.
-            $top = $area.Bottom - $height - $inset
-        }
-        $indicator.SetBounds($left, $top, $width, $height)
         if (!$indicator.Visible) { $indicator.Show() }
-    } finally {
-        [AugmentWindow]::RestoreScreenCoordinates($previousCoordinates)
-    }
+    } finally { [AugmentWindow]::RestoreScreenCoordinates($previousCoordinates) }
 }
 
 $timer = New-Object Windows.Forms.Timer
@@ -952,10 +1010,6 @@ function Update-RiotProfile {
     $caption = if ($id) { $id } else { $nicknamePending }
     if ($nicknameLabel.Text -ceq $caption) { return }
     $nicknameLabel.Text = $caption
-    $rightPadding = 24 + $copyIdButton.Width + 8
-    $nicknameLabel.Width = [Math]::Min($nicknameLabel.PreferredWidth, $homePanel.ClientSize.Width - $nicknameLabel.Left - $rightPadding)
-    $copyIdButton.Left = $nicknameLabel.Right + 8
-    $copyIdButton.Top = $nicknameLabel.Top + [int](($nicknameLabel.Height - $copyIdButton.Height) / 2)
     $copyIdButton.Visible = [bool]$id
 }
 
@@ -974,12 +1028,14 @@ $matchmaking = @{
 
 function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons, [bool]$ShowStart = $false,
     [bool]$ShowLaunch = $false, [bool]$ShowStop = $false) {
+    $lobbyTitle.Text = if ($ShowButtons) { '매칭 완료' } elseif ($ShowStop) { '상대 찾는 중' } elseif ($ShowStart) { '매칭 준비' } else { '경기 대기' }
     $matchLabel.Text = $Text
     $acceptMatchButton.Visible = $acceptMatchButton.Enabled = $ShowButtons
     $declineMatchButton.Visible = $declineMatchButton.Enabled = $ShowButtons
     $startMatchButton.Visible = $startMatchButton.Enabled = $ShowStart
     $launchLeagueButton.Visible = $launchLeagueButton.Enabled = $ShowLaunch
     $stopMatchButton.Visible = $stopMatchButton.Enabled = $ShowStop
+    $stages['대기'].Text = if ($ShowButtons -or $ShowStop) { '매칭' } else { '대기' }
 }
 
 function Test-MatchmakingSearchActionAvailable([DateTime]$Now, [bool]$Stop) {
@@ -1154,7 +1210,7 @@ function Update-LiveStats([uint32]$GameProcess) {
         Set-LiveStatsValues $null '능력치 연결 중'
         Set-LiveTeams $null
         $liveStatsPanel.AutoScrollPosition = [Drawing.Point]::Empty
-        $workingArea = [Windows.Forms.Screen]::FromControl($form).WorkingArea
+        $workingArea = Get-DesignWorkingArea $form
         $chrome = $form.Height - $form.ClientSize.Height
         $naturalHeight = $liveTeams.CHAOS.Cards[-1].Panel.Bottom + [int]($statsGroup.Left / 2)
         $availableHeight = $workingArea.Height - $chrome - $liveStatsPanel.Top - $statsGroup.Left
@@ -1296,7 +1352,7 @@ $timer.Add_Tick({
         $watch.Missing = 0
         $layoutChanged = $layout -ne $watch.Layout
         if ($liveChampionChanged -and !$layoutChanged -and $indicator.Visible) {
-            Show-Offer $watch.Names $game
+            Show-Offer $watch.Names $game $layout
         }
         if ($layoutChanged) {
             if (!$script:kitAugmentNames.Count) {
@@ -1358,7 +1414,7 @@ $timer.Add_Tick({
         } finally { $frame.Dispose() }
         $matches = @($watch.Names | Where-Object { $_ }).Count
         $monitorStatus.Text = "증강 화면 감지 · $($layout.Count)장 중 ${matches}장 인식"
-        if ($matches -gt 0) { Show-Offer $watch.Names $game }
+        if ($matches -gt 0) { Show-Offer $watch.Names $game $layout }
         elseif ($indicator.Visible) { $indicator.Hide() }
     } catch {
         Clear-AutomaticOffer
@@ -1452,7 +1508,6 @@ if ($StatsFixtureFolder) {
         throw 'Displayed sample, win rate or pick rate did not match ARAMKit.'
     }
     $firstName = $first.Name
-    $expectedPick = Format-StatsRate $raw.pickRate $raw.sampleCount
     if ($StatsPreview) {
         $image = [Drawing.Bitmap]::new($form.Width,$form.Height)
         try {
@@ -1460,26 +1515,14 @@ if ($StatsFixtureFolder) {
             $image.Save($StatsPreview,[Drawing.Imaging.ImageFormat]::Png)
         } finally { $image.Dispose() }
     }
-    $sample = @{ Rank=3; Stats=[pscustomobject]@{winRate=0.52;pickRate=0.012;sampleCount=2999} }
-    $samplePrefix = ('3위 · 승률 {0:P1}' -f 0.52) + [Environment]::NewLine + ('픽률 {0:P2}' -f 0.012)
-    if ((Get-CardStatsText $null $sample) -ne ($samplePrefix + (' (⚠ {0:N0}게임)' -f 2999))) {
-        throw 'The low-sample card did not show rank, win rate, pick rate and warned game count.'
-    }
-    $sample.Stats.sampleCount = 3000
-    if ((Get-CardStatsText $null $sample) -ne ($samplePrefix + (' ({0:N0}게임)' -f 3000))) {
-        throw 'Low-sample warning boundary failed.'
-    }
-
-
     $offer = [string[]]@($firstName, $top[1].Name, '', '유레카')
     Show-Offer $offer ([Drawing.Rectangle]::new(-2000,-1500,1920,1080))
-    $expectedWin = '1위 · 승률 {0:P1}' -f $first.Stats.winRate
-    $expectedCard = $expectedWin + [Environment]::NewLine + "픽률 $expectedPick"
-    if (!$indicator.Visible -or $indicatorCards[0].Text -ne ($firstName + [Environment]::NewLine + $expectedCard) -or
-        $indicatorCards[1].Text -notmatch '\r?\n2위 · 승률' -or
-        $indicatorCards[2].Text -ne '인식 못 함' -or
-        $indicatorCards[3].Text -notmatch '^유레카\r?\n\d+위 · 승률' -or $indicatorCards[3].Width -lt 100) {
-        throw 'Champion augment statistics did not appear on the cards.'
+    $overall = (Get-KitSnapshot).ById[[string]$first.Stats.id]
+    if (!$indicator.Visible -or $indicatorCards[0].Text -ne $firstName -or
+        $indicatorCards[0].Pick -ne ('{0:P2}' -f $overall.pickRate) -or
+        $indicatorCards[0].AccessibleName -match '승률|[0-9]위' -or
+        $indicatorCards[2].Text -ne '인식 못 함' -or $indicatorCards[3].Text -ne '유레카') {
+        throw 'Overlay did not preserve global pick data and slot identity.'
     }
     if ($StatsPreview) {
         $image = [Drawing.Bitmap]::new($indicator.Width,$indicator.Height)
@@ -1499,7 +1542,7 @@ if ($StatsFixtureFolder) {
         throw 'Automatically selected champion did not apply to the augment statistics.'
     }
     Clear-AutomaticChampion '챔피언 선택 대기 중'
-    Write-Output "Champion augment stats OK: $($champion.Name), ARAMKit v$($snapshot.patch), browser route, ranks by rarity and 3,000-game warning threshold."
+    Write-Output "Champion augment stats OK: $($champion.Name), ARAMKit v$($snapshot.patch), browser route, internal ranks and public overlay fields."
 }
 
 if ($PreviewPath) {
@@ -1508,8 +1551,8 @@ if ($PreviewPath) {
     if (!$form.Visible) { $form.Show() }
     $form.Update()
     Show-Offer $expected ([Drawing.Rectangle]::new(-2000, -1500, 1920, 1080))
-    if (!$indicator.Visible -or $table.ColumnStyles[3].Width -ne 0 -or
-        @($indicatorCards[0..2] | Where-Object { $_.Text -notmatch '전체 픽률 [0-9]+[.,][0-9]{2}%' }).Count) {
+    if (!$indicator.Visible -or $indicatorCards[3].Visible -or
+        @($indicatorCards[0..2] | Where-Object { $_.Text -eq '인식 못 함' -or $_.Pick -notmatch '^(—|[0-9]+[.,][0-9]{2}\s*%)$' }).Count) {
         throw 'Automatic indicator did not display the card data.'
     }
     Clear-AutomaticOffer

@@ -6,33 +6,39 @@
 }
 
 $pickerPanel = [Windows.Forms.Panel]::new()
-$pickerPanel.SetBounds(24,277,682,0)
-$pickerPanel.BackColor = Color '#152331'
+$pickerPanel.SetBounds(0,60,$uiWidth,0)
+$pickerWidth = $uiWidth-76
+$halfWidth = [int](($pickerWidth-28)/2)
+$pickerPanel.BackColor = $form.BackColor
 $pickerPanel.AutoScroll = $true
 $pickerPanel.Visible = $false
 $homePanel.Controls.Add($pickerPanel)
 
-$pickerTitle = New-Label '' 16 17 216 28 13 '#F0CE88' -Bold
-$pickerNotice = New-Label '' 235 22 182 24 9 '#F0CE88'
-$pickerNotice.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$pickerCountdown = New-Label '' 426 13 234 37 13 '#F0CE88' -Bold
-$pickerCountdown.TextAlign = [Drawing.ContentAlignment]::MiddleRight
-$benchTitle = New-Label '대기석' 16 0 200 28 12 '#F0CE88' -Bold
-$teamTitle = New-Label '우리 팀' 16 0 200 28 12 '#F0CE88' -Bold
+$pickerPanel.Controls.Add((New-Label '무작위 총력전  /  아수라장' 32 8 400 23 10 '#C3D0D7'))
+$pickerTitle = New-Label '챔피언 선택' 30 32 380 48 24 '#F4F7F7' -Bold
+$pickerNotice = New-Label '' 240 36 ($uiWidth-464) 32 10 '#C3D0D7'
+$pickerNotice.TextAlign = 'MiddleRight'
+$pickerPanel.Controls.Add((New-Label '남은 시간' ($uiWidth-122) 7 82 24 10 '#C3D0D7'))
+$pickerCountdown = New-Label '' ($uiWidth-224) 32 180 42 19 '#88E3C4' -Bold
+$pickerCountdown.TextAlign = 'MiddleRight'
+$benchTitle = New-Label '대기석' 32 0 160 32 15 '#F4F7F7' -Bold
+$benchState = New-Label '' ($uiWidth-259) 0 215 31 10 '#C3D0D7'
+$benchState.TextAlign = 'MiddleRight'
+$pickerPanel.Controls.Add($benchState)
+$teamTitle = New-Label '우리 팀' 32 0 200 32 15 '#F4F7F7' -Bold
 $spellPanel = [Windows.Forms.Panel]::new()
-$spellPanel.SetBounds(16,51,644,171)
-$spellPanel.BackColor = Color '#1D2E3E'
+$spellPanel.SetBounds((32+$halfWidth+28),51,$halfWidth,146)
 $spellPanel.Visible = $false
-$spellTitle = New-Label '소환사 주문' 9 1 150 26 10 '#F0CE88' -Bold
+$spellTitle = New-Label '소환사 주문' 0 1 175 32 15 '#F4F7F7' -Bold
 $spellPanel.Controls.Add($spellTitle)
-$spellsPerLine = 8
+$spellsPerLine = [Math]::Max(4,[Math]::Min(8,[int][Math]::Floor(($halfWidth-28)/58)))
 $spellRows = @(for ($slot = 1; $slot -le 2; $slot++) {
-    $top = 31 + 69 * ($slot - 1)
+     $top = 39 + 55 * ($slot - 1)
     $key = if ($slot -eq 1) { 'D' } else { 'F' }
-    $caption = New-Label $key 9 $top 24 66 10 '#BBD0DC' -Bold
+    $caption = New-Label $key 0 $top 24 50 11 '#BBD0DC' -Bold
     $caption.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
     $choices = [Windows.Forms.FlowLayoutPanel]::new()
-    $choices.SetBounds(38,$top,596,69)
+    $choices.SetBounds(28,$top,($halfWidth-28),52)
     $choices.WrapContents = $true
     $choices.AccessibleName = "$key 소환사 주문"
     $spellPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$choices))
@@ -42,8 +48,8 @@ $candidateCards = [Windows.Forms.FlowLayoutPanel]::new()
 $benchCards = [Windows.Forms.FlowLayoutPanel]::new()
 $teamCards = [Windows.Forms.FlowLayoutPanel]::new()
 foreach ($row in @($candidateCards,$benchCards,$teamCards)) {
-    $row.Left = 16
-    $row.Width = 644
+    $row.Left = 32
+    $row.Width = $pickerWidth
     $row.WrapContents = $false
     $row.AutoScroll = $true
 }
@@ -172,16 +178,15 @@ function Set-ChampionPickerSpellRows($Options) {
             }
             $row.Caption.Top = $choices.Top = $top
             $choices.Height = [int](($row.Caption.Height + $gap) * $lines)
-            $width = [int][Math]::Floor($choices.ClientSize.Width / $spellsPerLine) - $gap
+            $columnCount = [Math]::Max(1,[Math]::Min($spells.Count,$spellsPerLine))
+            $width = [Math]::Min(68,[int][Math]::Floor($choices.ClientSize.Width / $columnCount)) - $gap
             foreach ($spell in $spells) {
                 $button = New-Button $spell.Name 0 $width $false
+                $button.Spell = $true
                 $button.Height = $row.Caption.Height
                 $button.Margin = [Windows.Forms.Padding]::new(0,0,$gap,$gap)
-                $button.Font = $spellTitle.Font
+                $button.Font = $form.Font
                 $button.Image = $state.SpellImages[$spell.Id]
-                $button.TextImageRelation = [Windows.Forms.TextImageRelation]::ImageAboveText
-                $button.ImageAlign = [Drawing.ContentAlignment]::MiddleCenter
-                $button.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
                 $button.Tag = @{ Slot=$row.Slot; Id=$spell.Id }
                 $button.AccessibleName = "$($row.Key) $($spell.Name)"
                 $pickerTips.SetToolTip($button,$spell.Name)
@@ -230,10 +235,8 @@ function Update-ChampionPickerSpells([DateTime]$Now) {
                 $active = $button.Tag.Id -eq $selected
                 $description = if ($active) { '선택됨' } else { '' }
                 if ($button.AccessibleDescription -ceq $description) { continue }
-                $button.BackColor = if ($active) { Color '#82E6C5' } else { Color '#152331' }
-                $button.ForeColor = if ($active) { Color '#102422' } else { Color '#E7F2F6' }
-                $button.FlatAppearance.BorderColor = if ($active) { Color '#82E6C5' } else { Color '#365064' }
                 $button.AccessibleDescription = $description
+                $button.Invalidate()
             }
         }
     }
@@ -247,11 +250,10 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
             $button.Dispose()
         }
         $ids = @(if ($FromBench) { $Snapshot.Bench } else { $Snapshot.Candidates })
-        $width = if ($FromBench) { 120 } else {
-            [Math]::Min(205,[Math]::Floor(($Row.Width - 12) / [Math]::Min($ids.Count,5)) - 5)
-        }
-        $size = if ($FromBench) { 44 } else { 76 }
-        $height = if ($FromBench) { 104 } else { 158 }
+        $columns = if ($FromBench) { 5 } else { [Math]::Max(1,[Math]::Min($ids.Count,5)) }
+        $width = [int][Math]::Floor(($Row.Width-8)/$columns)-6
+        $size = if ($FromBench) { 44 } else { 96 }
+        $height = if ($FromBench) { 70 } else { 218 }
         foreach ($id in $ids) {
             $champion = $Catalog.Champions[[string]$id]
             $name = if ($champion) { $champion.Name } else { "챔피언 $id" }
@@ -264,22 +266,28 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
             $button = New-Button $caption 0 $width $false
             $button.Size = [Drawing.Size]::new($width,$height)
             $button.Margin = [Windows.Forms.Padding]::new(0,0,5,$(if ($FromBench) { 5 } else { 0 }))
-            $button.Font = New-Object Drawing.Font('Malgun Gothic', $(if ($FromBench) { 8 } else { 10 }), [Drawing.FontStyle]::Bold)
-            $button.BackColor = Color '#202F40'
-            $button.FlatAppearance.MouseOverBackColor = Color '#30435A'
-            $button.FlatAppearance.BorderColor = Color '#536378'
+            $button.ChampionName = $name
+            $button.Candidate = !$FromBench
+            $button.Bench = $FromBench
+            $button.Current = $Snapshot.CurrentChampionId -eq $id
+            $button.Rank = if ($rank) { '{0}위' -f $rank.rank } else { '—' }
+            $button.Games = if ($rank) { '{0:N0}' -f $rank.sampleCount } else { '집계 없음' }
+            $button.Rate = if ($rank) { '{0:N1}%' -f (100*$rank.winRate) } else { '—' }
             $button.Image = Get-ChampionPickerPortrait $champion $size
-            $button.ImageAlign = [Drawing.ContentAlignment]::MiddleCenter
-            $button.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
-            $button.TextImageRelation = [Windows.Forms.TextImageRelation]::ImageAboveText
-            $button.AutoEllipsis = $true
-            $button.UseMnemonic = $false
+            if (!$FromBench -and $champion -and $champion.RiotId -match '^[A-Za-z0-9]+$') {
+                $art = Join-Path $PSScriptRoot "champion-art/$($champion.RiotId).jpg"
+                if ([IO.File]::Exists($art)) {
+                    try { $button.Illustration = [Drawing.Image]::FromFile($art) }
+                    catch { Write-Verbose '챔피언 초상화를 대신 표시합니다.' }
+                }
+            }
             $button.Tag = [pscustomobject]@{
                 Id=$id; GameId=$Snapshot.GameId; ProcessId=$Snapshot.ProcessId; FromBench=$FromBench
             }
             $action = if ($FromBench) { "$name(으)로 교체" } else { "$name 선택" }
-            $pickerTips.SetToolTip($button,$action)
+            $pickerTips.SetToolTip($button,($action + [Environment]::NewLine + $caption))
             $button.AccessibleName = $action
+            $button.AccessibleDescription = $caption
             $button.Add_Click({ param($sender,$eventArgs) Submit-ChampionPicker $sender.Tag })
             $Row.Controls.Add($button)
         }
@@ -293,18 +301,19 @@ function Set-ChampionPickerTeam($Snapshot, $Catalog) {
             $pickerTips.SetToolTip($card,'')
             $card.Dispose()
         }
+        $tileWidth = [Math]::Min(110,[int][Math]::Floor(($teamCards.Width-8)/5)-5)
         foreach ($slot in $Snapshot.Team) {
             $champion = $Catalog.Champions[[string]$slot.ChampionId]
             $name = if ($champion) { $champion.Name }
                 elseif ($slot.ChampionId) { "챔피언 $($slot.ChampionId)" } else { '선택 중' }
             if ($slot.TradeId -ge 0) {
                 $tradeCard = New-Button "$name ↔" 0 120 $false
-                $tradeCard.Size = [Drawing.Size]::new(120,76)
+                $tradeCard.Size = [Drawing.Size]::new($tileWidth,89)
                 $tradeCard.Margin = [Windows.Forms.Padding]::new(0,0,5,0)
                 $tradeCard.Font = New-Object Drawing.Font('Malgun Gothic', 9, [Drawing.FontStyle]::Bold)
                 $tradeCard.BackColor = Color '#202F40'
                 $tradeCard.FlatAppearance.BorderColor = Color '#50877E'
-                $tradeCard.Image = Get-ChampionPickerPortrait $champion 42
+                $tradeCard.Image = Get-ChampionPickerPortrait $champion 49
                 $tradeCard.ImageAlign = [Drawing.ContentAlignment]::MiddleCenter
                 $tradeCard.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
                 $tradeCard.TextImageRelation = [Windows.Forms.TextImageRelation]::ImageAboveText
@@ -317,21 +326,21 @@ function Set-ChampionPickerTeam($Snapshot, $Catalog) {
                 continue
             }
             $card = [Windows.Forms.Panel]::new()
-            $card.Size = [Drawing.Size]::new(120,76)
+            $card.Size = [Drawing.Size]::new($tileWidth,89)
             $card.Margin = [Windows.Forms.Padding]::new(0,0,5,0)
-            $card.BackColor = if ($slot.IsSelf) { Color '#38312A' } else { Color '#202F40' }
+            $card.BackColor = $form.BackColor
             $portrait = [Windows.Forms.PictureBox]::new()
-            $portrait.SetBounds(39,6,42,42)
+            $portrait.SetBounds(([int](($tileWidth-49)/2)),4,49,49)
             $portrait.BackColor = Color '#172432'
-            $portrait.Image = Get-ChampionPickerPortrait $champion 42
+            $portrait.Image = Get-ChampionPickerPortrait $champion 49
             $tint = if ($slot.ChampionId) { '#F2F7FA' } else { '#B4C6D7' }
-            $label = New-Label $name 2 51 116 21 9 $tint -Bold
+            $label = New-Label $name 1 57 ($tileWidth-2) 28 10 $tint -Bold
             $label.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
             $label.AutoEllipsis = $true
             $card.Controls.AddRange([Windows.Forms.Control[]]@($portrait,$label))
             if ($slot.IsSelf) {
-                $selfBadge = New-Label '나' 94 6 19 18 8 '#21170C' -Bold
-                $selfBadge.BackColor = Color '#F0CE88'
+                $selfBadge = New-Label '나' ([int](($tileWidth-49)/2)) 37 20 18 9 '#21170C' -Bold
+                $selfBadge.BackColor = Color '#88E3C4'
                 $selfBadge.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
                 $card.Controls.Add($selfBadge)
             }
@@ -386,43 +395,37 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     $hasCandidates = $Snapshot.Candidates.Count -gt 0
     $hasBench = $Snapshot.Bench.Count -gt 0
     $hasTeam = $Snapshot.Team.Count -gt 0
-    $pickerTitle.Text = if ($hasCandidates) { '후보 챔피언' } elseif ($hasBench) { '대기석' }
-        elseif ($hasTeam) { '우리 팀' } else { '챔피언 선택' }
     $candidateCards.Visible = $hasCandidates
-    $benchCards.Visible = $hasBench
-    $benchTitle.Visible = $hasCandidates -and $hasBench
-    $teamCards.Visible = $hasTeam
-    $teamTitle.Visible = $hasTeam -and ($hasCandidates -or $hasBench)
+    $benchCards.Visible = $benchTitle.Visible = $benchState.Visible = $hasBench
+    $benchState.Text = if ($hasCandidates) { '후보 선택 후 교체' } elseif ($Snapshot.CurrentChampionId -gt 0) { '대기석 교체 가능' } else { '' }
+    $teamCards.Visible = $teamTitle.Visible = $hasTeam
     $spellPanel.Visible = $Snapshot.CanChooseSpells
-    $y = if ($Snapshot.CanChooseSpells) { $spellPanel.Bottom + 8 } else { 56 }
+    $y = 86
     if ($hasCandidates) {
         $candidateCards.Top = $y
-        $candidateCards.Height = 160 + $(if ($Snapshot.Candidates.Count -gt 5) { 18 } else { 0 })
+        $candidateCards.Height = 220 + $(if ($Snapshot.Candidates.Count -gt 5) { 18 } else { 0 })
         Set-ChampionPickerCards $candidateCards $Snapshot $catalog $false $ranks
         $y += $candidateCards.Height + 12
     }
     if ($hasBench) {
-        if ($hasCandidates) {
-            $benchTitle.Top = $y
-            $y += $benchTitle.Height
-        }
-        $benchCards.Top = $y
-        $benchRows = [Math]::Ceiling([Math]::Min(10,$Snapshot.Bench.Count) / 5.0)
-        $benchCards.Height = 109 * $benchRows
+        $benchState.Top = $benchTitle.Top = $y
+        $benchCards.Top = $y + 36
+        $benchCards.Height = 75 * [Math]::Ceiling($Snapshot.Bench.Count / 5.0)
         Set-ChampionPickerCards $benchCards $Snapshot $catalog $true $ranks
-        $y += $benchCards.Height + 12
+        $y = $benchCards.Bottom + 14
     }
     if ($hasTeam) {
-        if ($hasCandidates -or $hasBench) {
-            $teamTitle.Top = $y
-            $y += $teamTitle.Height
-        }
-        $teamCards.Top = $y
-        $teamCards.Height = 80
+        $teamTitle.Top = $y
+        $teamCards.Width = if ($Snapshot.CanChooseSpells) { $halfWidth } else { $pickerWidth }
+        $teamCards.Top = $y + 37
+        $teamCards.Height = 99
         Set-ChampionPickerTeam $Snapshot $catalog
-        $y += $teamCards.Height + 12
     }
-    $desktop = [Windows.Forms.Screen]::FromControl($form).WorkingArea
+    $spellPanel.Top = $y
+    if ($Snapshot.CanChooseSpells) { $y = $spellPanel.Bottom }
+    if ($hasTeam) { $y = [Math]::Max($y,$teamCards.Bottom) }
+    $y += 18
+    $desktop = Get-DesignWorkingArea $form
     $chromeHeight = $form.Height - $form.ClientSize.Height
     $pickerPanel.Height = [Math]::Min($y, [Math]::Max(100,($desktop.Height - $pickerPanel.Top - $chromeHeight - 16)))
     $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,($pickerPanel.Bottom + 16))
@@ -458,7 +461,9 @@ function Update-ChampionPicker {
     $countdown = if ($state.Snapshot) { $state.Snapshot.Countdown }
     if ($countdown) {
         $caption = if ($countdown.StartsGame) { '게임 시작까지' } else { '선택 시간' }
-        $pickerCountdown.Text = "$caption · $($countdown.RemainingSeconds)초"
+        $seconds = [int]$countdown.RemainingSeconds
+        $pickerCountdown.AccessibleName = "$caption · ${seconds}초"
+        $pickerCountdown.Text = if ($countdown.StartsGame) { "시작 · ${seconds}초" } else { '{0:00}:{1:00}' -f [int][Math]::Floor($seconds/60),($seconds%60) }
     } else {
         $pickerCountdown.Text = ''
     }
