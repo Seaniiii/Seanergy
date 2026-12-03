@@ -1,0 +1,1330 @@
+﻿param([switch]$SelfTest, [string]$PreviewPath, [string]$FixtureFolder, [string]$StatsFixtureFolder, [string]$StatsPreview)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Runtime.WindowsRuntime
+
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethodDefinition -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+
+Add-Type -ReferencedAssemblies System.dll,System.Drawing.dll,System.Windows.Forms.dll -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+public sealed class AugmentWindow : Form {
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className, string windowName);
+    [DllImport("user32.dll")]
+    static extern bool GetClientRect(IntPtr window, out Rectangle rect);
+    [DllImport("user32.dll")]
+    static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")]
+    static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    public static IntPtr UsePhysicalScreenCoordinates() {
+        return SetThreadDpiAwarenessContext(new IntPtr(-4));
+    }
+    public static void RestoreScreenCoordinates(IntPtr previous) {
+        if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+    }
+
+    public static Bitmap TitleImage(Image frame, Rectangle src, int scale) {
+        var crop = new Bitmap(src.Width * scale, src.Height * scale);
+        using (var g = Graphics.FromImage(crop)) {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(frame, new Rectangle(Point.Empty, crop.Size), src, GraphicsUnit.Pixel);
+        }
+        return crop;
+    }
+    public static Rectangle ForegroundGameArea(out uint processId) {
+        return ForegroundArea("League of Legends (TM) Client", out processId);
+    }
+    public static Rectangle ForegroundClientArea() {
+        uint processId;
+        return ForegroundArea("League of Legends", out processId);
+    }
+    public static bool GameWindowExists() {
+        return FindWindow(null, "League of Legends (TM) Client") != IntPtr.Zero;
+    }
+    public static uint GameWindowProcessId() {
+        var window = FindWindow(null, "League of Legends (TM) Client");
+        if (window == IntPtr.Zero) return 0;
+        uint processId;
+        GetWindowThreadProcessId(window, out processId);
+        return processId;
+    }
+    static Rectangle ForegroundArea(string expectedTitle, out uint processId) {
+        processId = 0;
+        IntPtr hwnd = GetForegroundWindow();
+        var title = new StringBuilder(256);
+        GetWindowText(hwnd, title, title.Capacity);
+        if (!String.Equals(title.ToString(), expectedTitle, StringComparison.OrdinalIgnoreCase))
+            return Rectangle.Empty;
+
+        IntPtr old = UsePhysicalScreenCoordinates();
+        try {
+            Rectangle rect;
+            Point origin = Point.Empty;
+            if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) ||
+                rect.Width < 640 || rect.Height < 400) return Rectangle.Empty;
+            GetWindowThreadProcessId(hwnd, out processId);
+            return new Rectangle(origin, rect.Size);
+        } finally {
+            RestoreScreenCoordinates(old);
+        }
+    }
+    public static Bitmap CaptureRegion(Rectangle region) {
+        IntPtr old = UsePhysicalScreenCoordinates();
+        try {
+            var frame = new Bitmap(region.Width, region.Height);
+            try {
+                using (var g = Graphics.FromImage(frame))
+                    g.CopyFromScreen(region.Location, Point.Empty, frame.Size);
+                return frame;
+            } catch {
+                frame.Dispose();
+                throw;
+            }
+        } finally {
+            RestoreScreenCoordinates(old);
+        }
+    }
+}
+
+public sealed class OfferLayout {
+    public readonly int Count;
+    public readonly double Spacing;
+    public readonly double Width;
+
+    public OfferLayout(int count, double spacing, double width) {
+        Count = count;
+        Spacing = spacing;
+        Width = width;
+    }
+    public double Center(Size size, int index) {
+        return size.Width / 2.0 + Spacing * (index - (Count - 1) / 2.0);
+    }
+    public Rectangle Title(Size size, int index) {
+        int wide = (int)Math.Round(Width);
+        int x = (int)Math.Round(Center(size, index) - wide / 2.0);
+        return new Rectangle(x, (int)Math.Round(size.Height * .32), wide, (int)Math.Round(size.Height * .135));
+    }
+    public Rectangle TitleBand(Size size) {
+        return Rectangle.Union(Title(size, 0), Title(size, Count - 1));
+    }
+}
+
+public static class OfferScreen {
+    public static OfferLayout LegacyLayout(Size size) {
+        double spacing = Math.Min(size.Height * .34, size.Width * .272);
+        return new OfferLayout(3, spacing, spacing * .91);
+    }
+    public static OfferLayout ModernLayout(Size size, int count, bool compact) {
+        // 26.23 keeps the same card dimensions for three or four choices.
+        double width = Math.Min(size.Width, size.Height * 16.0 / 9);
+        return new OfferLayout(count, width * (compact ? .1855 : .20), width * (compact ? .168 : .174));
+    }
+    public static Rectangle BorderBand(Size size) {
+        Rectangle band = Rectangle.Union(LegacyLayout(size).TitleBand(size), ModernLayout(size, 4, false).TitleBand(size));
+        return Rectangle.FromLTRB(band.Left, (int)(size.Height * .14), band.Right, (int)Math.Ceiling(size.Height * .252));
+    }
+    static int Brightness(Bitmap image, int x, int y) {
+        Color color = image.GetPixel(x, y);
+        return Math.Min(color.R, Math.Min(color.G, color.B));
+    }
+    static int Luminance(Color color) {
+        return (color.R + 2 * color.G + color.B) / 4;
+    }
+    public static OfferLayout Detect(Bitmap image, Size size, Point offset, OfferLayout current) {
+        if (current != null && HasBorders(image, size, offset, current, false, 3)) return current;
+        OfferLayout legacy = LegacyLayout(size);
+        if (HasBorders(image, size, offset, legacy, true, 3)) return legacy;
+        foreach (OfferLayout layout in new[] { ModernLayout(size, 4, false), ModernLayout(size, 3, false), ModernLayout(size, 4, true) }) {
+            if (HasBorders(image, size, offset, layout, false, layout.Count)) return layout;
+        }
+        return null;
+    }
+    static bool HasBorders(Bitmap image, Size size, Point offset, OfferLayout layout, bool legacy, int required) {
+        // Prismatic glow can light up the gaps, but the borders remain brighter.
+        double spread = Math.Min(size.Height * .016, layout.Width * .065);
+        int inner = Math.Max(1, (int)(size.Height * .031));
+        int step = Math.Max(1, (int)(size.Height * .002));
+        for (int y = (int)(size.Height * (legacy ? .16 : .14)) - offset.Y;
+             y < (int)(size.Height * (legacy ? .217 : .22)) - offset.Y; y += step) {
+            int gapLight = 0;
+            for (int card = 1; card < layout.Count; card++) {
+                int gap = (int)(layout.Center(size, card) - layout.Spacing / 2) - offset.X;
+                gapLight = Math.Max(gapLight, Luminance(image.GetPixel(gap, y)));
+            }
+            if (gapLight > 231) continue;
+            int edgeLight = gapLight + (gapLight < 120 ? 16 : 24);
+            int cards = 0;
+            for (int card = 0; card < layout.Count; card++) {
+                double x = layout.Center(size, card) - offset.X;
+                int border = 0;
+                int borderLight = 0;
+                int background = 0;
+                for (int i = -5; i <= 5; i++) {
+                    int column = (int)(x + i * spread);
+                    Color color = image.GetPixel(column, y);
+                    bool brightBorder = legacy ? Math.Min(color.R, Math.Min(color.G, color.B)) >= 138 :
+                        color.R >= 110 && color.G >= 95 && color.B >= 75;
+                    bool prismaticBorder = color.R >= 130 && color.G >= 70 && color.B >= 170 && color.B - color.G >= 25;
+                    int light = Luminance(color);
+                    if ((brightBorder || prismaticBorder) && light >= edgeLight) {
+                        border++;
+                        borderLight += light;
+                    }
+                    if (border + 5 - i < 8) break;
+                }
+                if (border >= 8) {
+                    // Bonus stickers can light up the card below its top border.
+                    int interiorLight = Math.Min(155, borderLight / border - 58);
+                    for (int i = -5; i <= 5; i++) {
+                        int column = (int)(x + i * spread);
+                        Color color = image.GetPixel(column, y + inner);
+                        if (Math.Min(color.R, Math.Min(color.G, color.B)) < 85 || Luminance(color) <= interiorLight) background++;
+                        if (background + 5 - i < 8) break;
+                    }
+                }
+                if (border >= 8 && background >= 8) cards++;
+                if (cards == required) return true;
+                if (cards + layout.Count - card - 1 < required) break;
+            }
+        }
+        return false;
+    }
+    public static ulong TitleSignature(Bitmap image, Rectangle title, Point offset) {
+        unchecked {
+            ulong hash = 14695981039346656037UL;
+            int step = Math.Max(2, title.Height / 48);
+            title.Offset(-offset.X, -offset.Y);
+            int inset = title.Width / 10;
+            for (int y = title.Top + title.Height / 7; y < title.Bottom; y += step)
+                for (int x = title.Left + inset; x < title.Right - inset; x += step)
+                    hash = (hash ^ (Brightness(image, x, y) > 145 ? 1UL : 0UL)) * 1099511628211UL;
+            return hash;
+        }
+    }
+}
+
+public sealed class OfferIndicator : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x08000000 | 0x00000080 | 0x00000020;
+            return p;
+        }
+    }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0084) { m.Result = new IntPtr(-1); return; }
+        base.WndProc(ref m);
+    }
+}
+'@
+
+function Wait-OcrOperation($Operation, [type]$ResultType) {
+    $task = $asTask.MakeGenericMethod($ResultType).Invoke($null, @($Operation))
+    return $task.GetAwaiter().GetResult()
+}
+
+function Read-CardText([Drawing.Image]$Image, [switch]$Words) {
+    $stream = New-Object IO.MemoryStream
+    try {
+        $Image.Save($stream, [Drawing.Imaging.ImageFormat]::Bmp)
+        $stream.Position = 0
+        $random = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($stream)
+        try {
+            $decoder = Wait-OcrOperation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($random)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $bitmap = Wait-OcrOperation ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            try {
+                $result = Wait-OcrOperation ($script:ocr.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+                foreach ($line in $result.Lines) {
+                    if (!$Words) { $line.Text; continue }
+                    foreach ($word in $line.Words) {
+                        [pscustomobject]@{ Text=$word.Text; Box=$word.BoundingRect }
+                    }
+                }
+            } finally { $bitmap.Dispose() }
+        } finally { $random.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Normalize-Name([string]$Text) {
+    return [regex]::Replace($Text.Normalize([Text.NormalizationForm]::FormKC).ToLowerInvariant(), '[^\p{L}\p{N}]', '')
+}
+
+function Normalize-CardName([string]$Text) {
+    Normalize-Name ($Text -replace '^\s*퀘스트(?:\s*[:：]\s*|\s+)','')
+}
+
+$script:activeChampion = $null
+$script:kitAugmentNames = @{}
+
+function Read-Catalog([string]$Path) {
+    $doc = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($doc.schemaVersion -ne 1 -or $doc.licenseUrl -ne 'https://creativecommons.org/licenses/by/4.0/' -or
+        $doc.attribution -ne 'Data: arammayhem.com' -or $doc.meta.patch -notmatch '^\d{2}\.\d+$') {
+        throw '앱에 포함된 전체 증강 통계 파일을 읽을 수 없습니다.'
+    }
+    $byName = @{}
+    foreach ($row in $doc.rows) {
+        if ($row.retiredPatch -or !$row.name.'ko-KR' -or $row.rarity -notin @('silver','gold','prismatic')) { continue }
+        $id = Normalize-CardName $row.name.'ko-KR'
+        if (!$id -or $byName.ContainsKey($id)) { continue }
+        $byName[$id] = $row
+    }
+    if ($byName.Count -lt 30) { throw '증강 데이터가 비어 있거나 손상되었습니다.' }
+    return @{ Info=$doc.meta; Entries=$byName }
+}
+
+function Get-CardNameForKey([string]$Key) {
+    if ($script:kitAugmentNames.ContainsKey($Key)) {
+        $record = $script:kitAugmentNames[$Key]
+        if ($record) { return $record.name }
+        return ''
+    }
+    if ($script:catalog.Entries.ContainsKey($Key)) { return $script:catalog.Entries[$Key].name.'ko-KR' }
+    if ($script:activeChampion -and $script:activeChampion.Entries[$Key]) {
+        return $script:activeChampion.Entries[$Key].Name
+    }
+    return ''
+}
+
+function Find-CardName([string[]]$Lines) {
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $candidates = @()
+        if ($i + 1 -lt $Lines.Count) { $candidates += ($Lines[$i] + $Lines[$i+1]) }
+        $candidates += $Lines[$i]
+        foreach ($candidate in $candidates) {
+            $match = Get-CardNameForKey (Normalize-CardName $candidate)
+            if ($match) { return $match }
+        }
+    }
+    return ''
+}
+
+function Find-NearCardName([string]$Title, [string[]]$RetryKeys = @()) {
+    if ($Title -notmatch '^[가-힣]{4,}$') { return '' }
+    $keys = if ($RetryKeys.Count) { $RetryKeys } else {
+        @($script:catalog.Entries.Keys) + @($script:kitAugmentNames.Keys) | Sort-Object -Unique
+    }
+    $match = ''
+    foreach ($key in $keys) {
+        if ($key.Length -ne $Title.Length) { continue }
+        $differences = 0
+        for ($i = 0; $i -lt $Title.Length; $i++) {
+            if ($key[$i] -ne $Title[$i]) { $differences++ }
+            if ($differences -gt 1) { break }
+        }
+        if ($differences -ne 1) { continue }
+        $name = Get-CardNameForKey $key
+        if (!$name -or ($match -and $name -ne $match)) { return '' }
+        $match = $name
+    }
+    return $match
+}
+
+function Read-CardTitleRegion($Frame, [Drawing.Rectangle]$Source, [int]$Scale) {
+    $region = [AugmentWindow]::TitleImage($Frame, $Source, $Scale)
+    try { Read-CardText $region } finally { $region.Dispose() }
+}
+
+function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Size,
+    [Drawing.Point]$Offset = [Drawing.Point]::Empty, [OfferLayout]$Layout = [OfferScreen]::LegacyLayout($Canvas),
+    [int[]]$Indices = (0..($Layout.Count - 1)), [switch]$Quick, [string[]]$RetryKeys = @()) {
+    if (!$script:ocr) { throw 'Windows에서 한국어 OCR을 사용할 수 없습니다.' }
+    if ($Canvas.Width -lt 640 -or $Canvas.Height -lt 400 -or $Canvas.Width -gt 8000 -or $Canvas.Height -gt 4500) {
+        throw '640×400 이상, 8000×4500 이하의 전체 게임 화면을 사용해 주세요.'
+    }
+    $scales = if ($Canvas.Height -le 1440) { @(2, 1, 3) } else { @(1) }
+    if ($Quick) { $scales = @($scales[0]) }
+    foreach ($index in $Indices) {
+        $src = $Layout.Title($Canvas, $index)
+        $src.Offset(-$Offset.X, -$Offset.Y)
+        $match = ''
+        foreach ($scale in $scales) {
+            $lines = @(Read-CardTitleRegion $Frame $src $scale)
+            if ($SelfTest) { Write-Verbose ($lines -join ' | ') }
+            $match = Find-CardName $lines
+            if ($match) { break }
+        }
+        if (!$match -and !$Quick -and ($Canvas.Height -le 1440 -or $RetryKeys.Count)) {
+            $src.Y += [int][Math]::Round($Canvas.Height * .035)
+            $src.Height = [int][Math]::Round($Canvas.Height * .08)
+            $retryScales = if ($Canvas.Height -le 1440) { @(3,4) } else { @(1,2) }
+            $tight = @(foreach ($retryScale in $retryScales) {
+                if ([Math]::Max($src.Width,$src.Height) * $retryScale -le [Windows.Media.Ocr.OcrEngine]::MaxImageDimension) {
+                    @(Read-CardTitleRegion $Frame $src $retryScale | Select-Object -First 1) -join ''
+                }
+            })
+            $matches = @($tight | ForEach-Object { Find-CardName @($_) } | Where-Object { $_ } | Select-Object -Unique)
+            if ($matches.Count -eq 1) { $match = $matches[0] }
+            if (!$matches.Count -and $tight.Count -eq 2) {
+                $key = Normalize-CardName $tight[0]
+                if ($key -and $key -eq (Normalize-CardName $tight[1])) {
+                    $match = Find-NearCardName $key $RetryKeys
+                }
+            }
+            if (!$match -and !$matches.Count -and $Canvas.Height -le 1440) {
+                # OCR can split thin Hangul strokes if the title has too much vertical padding.
+                foreach ($view in @(@(.38, 2), @(.38, 4), @(.37, 2))) {
+                    $src.Y = [int][Math]::Round($Canvas.Height * $view[0]) - $Offset.Y
+                    $src.Height = [int][Math]::Round($Canvas.Height * (.445 - $view[0]))
+                    $match = Find-CardName @(Read-CardTitleRegion $Frame $src $view[1])
+                    if ($match) { break }
+                }
+            }
+        }
+        $match
+    }
+}
+
+$script:catalog = Read-Catalog (Join-Path $PSScriptRoot 'augments.json')
+$ko = [Windows.Globalization.Language]::new('ko-KR')
+$script:ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ko)
+
+if ($SelfTest) {
+    $expected = @('전환: 프리즘','무한 반복','탱크 엔진')
+    $image = New-Object Drawing.Bitmap(1920, 1080)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    $font = New-Object Drawing.Font('Malgun Gothic', 24, [Drawing.FontStyle]::Bold)
+    try {
+        $graphics.Clear([Drawing.Color]::FromArgb(21, 31, 44))
+        if ([OfferScreen]::Detect($image, $image.Size, [Drawing.Point]::Empty, $null)) { throw 'Empty screen detected as an offer.' }
+        for ($i = 0; $i -lt $expected.Count; $i++) {
+            $graphics.FillRectangle([Drawing.Brushes]::Ivory, (793+($i-1)*367), 194, 334, 14)
+            $left = 960 + ($i - 1) * 367 - $graphics.MeasureString($expected[$i], $font).Width / 2
+            $graphics.DrawString($expected[$i], $font, [Drawing.Brushes]::White, [float]$left, [float]420)
+        }
+        # Simulate a sticker lighting up the upper interior of the right card.
+        $stickerGlow = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(132,140,102))
+        try { $graphics.FillRectangle($stickerGlow, 1160, 208, 334, 48) } finally { $stickerGlow.Dispose() }
+        $border = [OfferScreen]::BorderBand($image.Size)
+        $borderImage = $image.Clone($border, $image.PixelFormat)
+        try {
+            $layout = [OfferScreen]::Detect($borderImage, $image.Size, $border.Location, $null)
+            if (!$layout -or $layout.Count -ne 3) { throw 'Three-card border detection failed.' }
+        } finally { $borderImage.Dispose() }
+        $band = $layout.TitleBand($image.Size)
+        $bandImage = $image.Clone($band, $image.PixelFormat)
+        try {
+            $actual = @(Get-CardNames $bandImage $image.Size $band.Location $layout)
+            $leftTitle = $layout.Title($image.Size, 0)
+            $middleTitle = $layout.Title($image.Size, 1)
+            $leftSignature = [OfferScreen]::TitleSignature($bandImage, $leftTitle, $band.Location)
+            $signature = [OfferScreen]::TitleSignature($bandImage, $middleTitle, $band.Location)
+        } finally { $bandImage.Dispose() }
+        if (($actual -join '|') -cne ($expected -join '|')) { throw ('OCR mismatch: ' + ($actual -join ' | ')) }
+        $graphics.FillRectangle([Drawing.Brushes]::Black, 850, 415, 220, 50)
+        if ([OfferScreen]::TitleSignature($image, $middleTitle, [Drawing.Point]::Empty) -eq $signature -or
+            [OfferScreen]::TitleSignature($image, $leftTitle, [Drawing.Point]::Empty) -ne $leftSignature) {
+            throw 'A reroll did not invalidate only the changed card.'
+        }
+        $graphics.Clear([Drawing.Color]::FromArgb(21, 31, 44))
+        $empty = @(Get-CardNames $image)
+        if ($empty.Count -ne 3 -or @($empty | Where-Object { $_ }).Count) { throw 'Blank image produced a card match.' }
+        $fourNames = $expected + '유레카'
+        foreach ($compact in $false,$true) {
+            $graphics.Clear([Drawing.Color]::FromArgb(21, 31, 44))
+            $four = [OfferScreen]::ModernLayout($image.Size, 4, $compact)
+            for ($i = 0; $i -lt $four.Count; $i++) {
+                $card = $four.Title($image.Size, $i)
+                $graphics.FillRectangle([Drawing.Brushes]::Ivory, $card.Left + 12, 194, $card.Width - 24, 14)
+                $left = $four.Center($image.Size, $i) - $graphics.MeasureString($fourNames[$i], $font).Width / 2
+                $graphics.DrawString($fourNames[$i], $font, [Drawing.Brushes]::White, [float]$left, [float]420)
+            }
+            $detected = [OfferScreen]::Detect($image, $image.Size, [Drawing.Point]::Empty, $null)
+            if (!$detected -or $detected.Count -ne 4) { throw 'Four-card border detection failed.' }
+            $titleBand = $detected.TitleBand($image.Size)
+            $cardFrame = $image.Clone($titleBand, $image.PixelFormat)
+            try { $fourActual = @(Get-CardNames $cardFrame $image.Size $titleBand.Location $detected) }
+            finally { $cardFrame.Dispose() }
+            if (($fourActual -join '|') -cne ($fourNames -join '|')) { throw ('Four-card OCR mismatch: ' + ($fourActual -join ' | ')) }
+        }
+        Write-Output ('OCR OK: ' + ($fourActual -join ' | '))
+        Write-Output ('Catalog: {0} entries, patch {1}' -f $script:catalog.Entries.Count, $script:catalog.Info.patch)
+        if ($FixtureFolder) {
+            foreach ($file in (Get-ChildItem -LiteralPath $FixtureFolder -Filter 'augments_*.bmp' -File)) {
+                $fixture = [Drawing.Bitmap]::new($file.FullName)
+                try {
+                    $region = [OfferScreen]::BorderBand($fixture.Size)
+                    $sample = $fixture.Clone($region, $fixture.PixelFormat)
+                    try {
+                        $detected = [OfferScreen]::Detect($sample, $fixture.Size, $region.Location, $null)
+                        if (!$detected -or $detected.Count -ne 3) {
+                            throw ('Offer not detected: ' + $file.Name)
+                        }
+                        Write-Output ('Offer detected: ' + $file.Name)
+                    } finally { $sample.Dispose() }
+                } finally { $fixture.Dispose() }
+            }
+        }
+        if (!$PreviewPath -and !$StatsFixtureFolder) { return }
+    } finally { $graphics.Dispose(); $font.Dispose(); $image.Dispose() }
+}
+
+function Color([string]$Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
+function New-Label([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H, [int]$Size, [string]$Tint, [switch]$Bold) {
+    $label = New-Object Windows.Forms.Label
+    $label.Text = $Text
+    $label.SetBounds($X,$Y,$W,$H)
+    $label.ForeColor = Color $Tint
+    $style = if ($Bold) { [Drawing.FontStyle]::Bold } else { [Drawing.FontStyle]::Regular }
+    $label.Font = New-Object Drawing.Font('Malgun Gothic', $Size, $style)
+    return $label
+}
+
+function New-Button([string]$Text, [int]$X, [int]$W, [bool]$Primary) {
+    $button = New-Object Windows.Forms.Button
+    $button.SetBounds($X,162,$W,36)
+    $button.Text = $Text
+    $button.Cursor = [Windows.Forms.Cursors]::Hand
+    $button.FlatStyle = 'Flat'
+    $button.FlatAppearance.BorderColor = Color '#365064'
+    if ($Primary) { $button.BackColor = Color '#82E6C5'; $button.ForeColor = Color '#102422' }
+    else { $button.BackColor = Color '#1B2B39'; $button.ForeColor = Color '#E7F2F6' }
+    return $button
+}
+
+. (Join-Path $PSScriptRoot 'ChampionStats.ps1')
+. (Join-Path $PSScriptRoot 'ChampionSelect.ps1')
+. (Join-Path $PSScriptRoot 'AramKitUpdates.ps1')
+. (Join-Path $PSScriptRoot 'AugmentVisualHints.ps1')
+
+[Windows.Forms.Application]::EnableVisualStyles()
+$form = New-Object AugmentWindow
+$form.Text = 'Seanergy'
+$form.Font = New-Object Drawing.Font('Malgun Gothic', 10)
+$form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
+$form.ClientSize = New-Object Drawing.Size(730, 285)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedSingle'
+$form.MaximizeBox = $false
+$form.BackColor = Color '#0E1924'
+$form.ForeColor = Color '#F2F7FA'
+$homePanel = [Windows.Forms.Panel]::new()
+$homePanel.Dock = 'Fill'
+$form.Controls.Add($homePanel)
+$launcherPath = Join-Path $PSScriptRoot 'Seanergy.exe'
+$brandImage = $null
+if ([IO.File]::Exists($launcherPath)) {
+    $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($launcherPath)
+    $brandImage = $form.Icon.ToBitmap()
+    $brandMark = [Windows.Forms.PictureBox]::new()
+    $brandMark.SetBounds(23,20,41,41)
+    $brandMark.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
+    $brandMark.Image = $brandImage
+    $homePanel.Controls.Add($brandMark)
+}
+$nicknamePending = '롤 로그인 대기 중'
+$nicknameLeft = if ($brandImage) { 74 } else { 24 }
+$nicknameLabel = New-Label $nicknamePending $nicknameLeft 18 (706-$nicknameLeft) 48 24 '#F2F7FA' -Bold
+$nicknameLabel.AutoEllipsis = $true
+$nicknameLabel.UseMnemonic = $false
+$homePanel.Controls.Add($nicknameLabel)
+$copyIdButton = New-Button '⧉' 0 36 $false
+$copyIdButton.Font = New-Object Drawing.Font('Segoe UI Symbol', 14)
+$copyIdButton.Size = [Drawing.Size]::new(36, 32)
+$copyIdButton.AccessibleName = '라이엇 ID 복사'
+$copyIdButton.Visible = $false
+$homePanel.Controls.Add($copyIdButton)
+$copyIdTip = [Windows.Forms.ToolTip]::new()
+$copyIdTip.SetToolTip($copyIdButton, '라이엇 ID 복사')
+$statsGroup = [Windows.Forms.Panel]::new()
+$statsGroup.SetBounds(24,73,682,143)
+$statsGroup.BackColor = Color '#152331'
+$homePanel.Controls.Add($statsGroup)
+$monitorStatus = New-Label '자동 감지 준비 중' 16 50 650 26 10 '#82E6C5' -Bold
+$statsGroup.Controls.Add($monitorStatus)
+$autoAcceptOption = [Windows.Forms.CheckBox]::new()
+$autoAcceptOption.Text = '매칭 자동 수락'
+$autoAcceptOption.Checked = $true
+$autoAcceptOption.SetBounds(26,234,230,28)
+$autoAcceptOption.FlatStyle = [Windows.Forms.FlatStyle]::Flat
+$autoAcceptOption.Cursor = [Windows.Forms.Cursors]::Hand
+$matchLabel = New-Label '' 299 227 143 44 10 '#F2F7FA' -Bold
+$matchLabel.TextAlign = [Drawing.ContentAlignment]::MiddleRight
+$acceptMatchButton = New-Button '수락' 453 176 $true
+$acceptMatchButton.Top = 226
+$acceptMatchButton.Height = 46
+$acceptMatchButton.Font = New-Object Drawing.Font('Malgun Gothic', 14, [Drawing.FontStyle]::Bold)
+$declineMatchButton = New-Button '거절' 642 65 $false
+$declineMatchButton.Top = 234
+$declineMatchButton.Height = 30
+foreach ($button in @($acceptMatchButton,$declineMatchButton)) {
+    $button.Visible = $false
+    $button.Enabled = $false
+}
+$homePanel.Controls.AddRange([Windows.Forms.Control[]]@($autoAcceptOption,$matchLabel,$acceptMatchButton,$declineMatchButton))
+$statsGroup.Controls.Add((New-Label '챔피언 통계' 16 13 100 25 10 '#F0CE88' -Bold))
+$championInput = [Windows.Forms.TextBox]::new()
+$championInput.SetBounds(118,10,195,29)
+$championInput.BackColor = Color '#172634'
+$championInput.ForeColor = Color '#F2F7FA'
+$championInput.AccessibleName = '챔피언 이름'
+$statsButton = New-Button '통계 열기' 325 112 $true
+$statsButton.Top = 6
+$statsGroup.Controls.AddRange([Windows.Forms.Control[]]@($championInput,$statsButton))
+$statsGroup.Controls.Add((New-Label '입력 후 Enter' 452 13 210 24 9 '#AEBDC8'))
+$rarityTint = @{ silver='#B9CAD5'; gold='#FFD08A'; prismatic='#DBACFF' }
+
+function Get-CardStatsText($Entry, $ChampionEntry) {
+    if ($script:activeChampion -and $script:activeChampion.Entries.Count) {
+        if (!$ChampionEntry) { return '챔피언 집계 없음' }
+        $record = $ChampionEntry.Stats
+        $rank = $ChampionEntry.Rank
+        $win = Get-KitValue $record 'winRate'
+        $pick = Format-StatsRate (Get-KitValue $record 'pickRate') (Get-KitValue $record 'sampleCount')
+        $rankText = if ($null -eq $rank) { '—' } else { '{0}위' -f $rank }
+        $winText = if ($null -eq $win) { '—' } else { '{0:P1}' -f $win }
+        return "$rankText · 승률 $winText" + [Environment]::NewLine + "픽률 $pick"
+    }
+    if ($Entry) { return '전체 픽률 {0:P2}' -f [double]$Entry.pickRate }
+    return '집계 없음'
+}
+
+$status = New-Label '챔피언 선택 대기 중 · 필요하면 이름을 직접 입력할 수 있어요.' 16 79 650 25 10 '#BBD0DC'
+$statsGroup.Controls.Add($status)
+$kitSourceLabel = New-Label 'ARAMKit 전체 구간 · 데이터 확인 중' 16 107 650 26 9 '#B4C6D7'
+$statsGroup.Controls.Add($kitSourceLabel)
+. (Join-Path $PSScriptRoot 'ChampionPicker.ps1')
+
+$liveStatsPanel = [Windows.Forms.Panel]::new()
+$liveStatsPanel.SetBounds(24,277,682,160)
+$liveStatsPanel.BackColor = Color '#152331'
+$liveStatsPanel.Visible = $false
+$homePanel.Controls.Add($liveStatsPanel)
+$liveStatsTitle = New-Label '내 능력치' 16 11 230 28 12 '#F0CE88' -Bold
+$liveStatsStatus = New-Label '' 300 11 366 28 9 '#AEBDC8'
+$liveStatsStatus.TextAlign = [Drawing.ContentAlignment]::MiddleRight
+$liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($liveStatsTitle,$liveStatsStatus))
+$liveStatFields = @(
+    @{ Key='level'; Label='레벨'; Format='N0' }
+    @{ Key='currentHealth'; Label='체력'; Format='N0' }
+    @{ Key='currentGold'; Label='보유 골드'; Format='N0' }
+    @{ Key='moveSpeed'; Label='이동 속도'; Format='N0' }
+    @{ Key='abilityHaste'; Label='스킬 가속'; Format='N0' }
+    @{ Key='attackDamage'; Label='공격력'; Format='N0' }
+    @{ Key='abilityPower'; Label='주문력'; Format='N0' }
+    @{ Key='attackSpeed'; Label='공격 속도'; Format='N2' }
+    @{ Key='armor'; Label='방어력'; Format='N0' }
+    @{ Key='magicResist'; Label='마법 저항력'; Format='N0' }
+)
+for ($i = 0; $i -lt $liveStatFields.Count; $i++) {
+    $field = $liveStatFields[$i]
+    $x = 16 + 132 * ($i % 5)
+    $y = 44 + 57 * [int][Math]::Floor($i / 5)
+    $caption = New-Label $field.Label $x $y 125 20 9 '#B4C6D7'
+    $field.ValueLabel = New-Label '—' $x ($y + 20) 125 28 12 '#F2F7FA' -Bold
+    $liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$field.ValueLabel))
+}
+
+function Set-LiveStatsValues($Snapshot, [string]$Message) {
+    $liveStatsStatus.Text = $Message
+    foreach ($field in $liveStatFields) {
+        $value = if ($Snapshot) { $Snapshot.GetValue($field.Key) }
+        $caption = if ($null -eq $value) { '—' } else { $value.ToString($field.Format) }
+        if ($field.Key -eq 'currentHealth' -and $null -ne $value) {
+            $maxHealth = $Snapshot.GetValue('maxHealth')
+            if ($null -ne $maxHealth) { $caption += ' / ' + $maxHealth.ToString('N0') }
+        }
+        if ($field.ValueLabel.Text -cne $caption) { $field.ValueLabel.Text = $caption }
+    }
+}
+
+function Update-KitSourceLabel {
+    $catalog = Get-KitSnapshot
+    $snapshot = if ($script:activeChampion -and $script:activeChampion.Entries.Count) {
+        $script:activeChampion.Snapshot
+    } else { $catalog }
+    $kitSourceLabel.Text = Format-KitSource $snapshot $catalog
+}
+
+function Open-StatsPage([string]$Url) {
+    Start-Process -FilePath $Url
+}
+
+function Set-ChampionAugmentStats($Champion, $Catalog, [string]$SelectionSource) {
+    $snapshot = Get-KitSnapshot $Champion.Id
+    $shared = Get-KitSnapshot
+    $names = if ($shared) { $shared.names } else { $Catalog }
+    $augments = @(Get-RankedChampionAugments @(Get-KitAugmentRows $snapshot) $names)
+    if (!$script:kitAugmentNames.Count) { $script:kitAugmentNames = New-KitAugmentNameIndex $names $script:catalog.Entries }
+    if ($SelectionSource -eq 'auto') { $championInput.Text = $Champion.Name }
+    $script:activeChampion = New-ChampionAugmentIndex $Champion $augments
+    $script:activeChampion.Id = $Champion.Id
+    $script:activeChampion.Source = $SelectionSource
+    $script:activeChampion.StatisticsCatalog = $Catalog
+    $script:activeChampion.Snapshot = $snapshot
+    $label = if ($SelectionSource -eq 'auto') { '자동 적용' } else { '카드 통계 적용' }
+    $status.Text = if ($snapshot) { "$($Champion.Name) $label" }
+        else { "$($Champion.Name) 확인 · ARAMKit 통계 불러오는 중" }
+    Update-KitSourceLabel
+}
+
+function Open-ChampionStats {
+    $name = $championInput.Text.Trim()
+    $web = 'https://aramkit.com/ko-KR/champions'
+    if (!$name) {
+        try { Open-StatsPage $web }
+        catch { $status.Text = '브라우저에서 ARAMKit을 열지 못했어요.' }
+        return
+    }
+
+    try {
+        $pickCatalog = Get-ChampionSelectCatalog
+    } catch {
+        $status.Text = '앱의 챔피언 목록을 읽지 못했어요.'
+        return
+    }
+    $id = $pickCatalog.Names[(Normalize-Name $name)]
+    if (!$id) {
+        $status.Text = "‘$name’ 챔피언을 찾지 못했어요. 이름을 확인해 주세요."
+        return
+    }
+
+    $champion = $pickCatalog.Champions[$id]
+    $browserError = $null
+    try { Open-StatsPage "$web/$($champion.RiotId.ToLowerInvariant())" }
+    catch { $browserError = '브라우저에서 ARAMKit을 열지 못했어요.' }
+
+    try { Set-ChampionAugmentStats $champion $pickCatalog.Augments 'manual' }
+    catch { $status.Text = '게임 중 표시할 증강 통계를 적용하지 못했어요.' }
+    if ($browserError) { $status.Text += " · $browserError" }
+}
+$statsButton.Add_Click({ Open-ChampionStats })
+$championInput.Add_TextChanged({
+    if ($script:activeChampion) {
+        $script:activeChampion = $null
+        $status.Text = 'Enter 또는 통계 열기를 눌러 새 챔피언의 통계를 적용하세요.'
+        Update-KitSourceLabel
+    }
+})
+$championInput.Add_KeyDown({
+    param($sender,$eventArgs)
+    if ($eventArgs.KeyCode -eq [Windows.Forms.Keys]::Enter) {
+        $eventArgs.SuppressKeyPress = $true
+        Open-ChampionStats
+    }
+})
+
+$indicator = New-Object OfferIndicator
+$indicator.FormBorderStyle = 'None'
+$indicator.StartPosition = 'Manual'
+$indicator.TopMost = $true
+$indicator.ShowInTaskbar = $false
+$indicator.BackColor = Color '#0E1924'
+$indicator.Opacity = 0.96
+$indicator.Height = 76
+$table = New-Object Windows.Forms.TableLayoutPanel
+$table.Dock = 'Fill'
+$table.ColumnCount = 4
+$table.RowCount = 1
+$table.Padding = [Windows.Forms.Padding]::new(4)
+$indicator.Controls.Add($table)
+$indicatorCards = @(for ($i = 0; $i -lt 4; $i++) {
+    [void]$table.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 25))
+    $label = New-Label '' 0 0 100 64 10 '#F2F7FA' -Bold
+    $label.BackColor = Color '#192937'
+    $label.Dock = 'Fill'
+    $label.Margin = [Windows.Forms.Padding]::new(2)
+    $label.Padding = [Windows.Forms.Padding]::new(8,6,8,6)
+    $label.TextAlign = 'MiddleCenter'
+    $table.Controls.Add($label, $i, 0)
+    $label
+})
+
+function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game) {
+    $shared = Get-KitSnapshot
+    $table.ColumnStyles[3].Width = if ($Names.Count -eq 4) { 25 } else { 0 }
+    for ($i = 0; $i -lt $Names.Count; $i++) {
+        $name = $Names[$i]
+        $key = Normalize-CardName $name
+        $row = $script:catalog.Entries[$key]
+        $kitEntry = $script:kitAugmentNames[$key]
+        $championEntry = if ($script:activeChampion) { $script:activeChampion.Entries[$key] }
+        $label = $indicatorCards[$i]
+        if ($row -or $kitEntry -or $championEntry) {
+            $kind = if ($championEntry) { $championEntry.Rarity } elseif ($kitEntry) { $kitEntry.rarity } else { $row.rarity }
+            $overall = if ($shared -and $kitEntry) { $shared.ById[$kitEntry.id] }
+            $label.Text = $name + [Environment]::NewLine + (Get-CardStatsText $overall $championEntry)
+            $label.ForeColor = if ($kind -and $rarityTint.ContainsKey($kind)) { Color $rarityTint[$kind] } else { Color '#F2F7FA' }
+        } else {
+            $label.Text = '인식 못 함'
+            $label.ForeColor = Color '#AEBDC8'
+        }
+    }
+    $previousCoordinates = [AugmentWindow]::UsePhysicalScreenCoordinates()
+    try {
+        $screen = [Windows.Forms.Screen]::FromRectangle($Game).Bounds
+        $area = [Drawing.Rectangle]::Intersect($Game,$screen)
+        $inset = 24
+        if ($area.Width -le 2 * $inset -or $area.Height -le 2 * $inset) { $area = $Game }
+        $width = [Math]::Min(260 * $Names.Count, $area.Width - 2 * $inset)
+        $indicator.Width = $width
+        $table.PerformLayout()
+
+        $rowHeight = 0
+        for ($i = 0; $i -lt $Names.Count; $i++) {
+            $label = $indicatorCards[$i]
+            $content = $label.GetPreferredSize([Drawing.Size]::new($label.Width,0))
+            $rowHeight = [Math]::Max($rowHeight, $content.Height + $label.Margin.Vertical)
+        }
+        $height = $rowHeight + $table.Padding.Vertical + 8
+        $left = [int]($area.Left + ($area.Width - $width) / 2)
+        $borderTop = $Game.Top + [OfferScreen]::BorderBand($Game.Size).Top
+        $preferredTop = $area.Top + [Math]::Max($inset, [int]($area.Height * .045))
+        $top = [Math]::Min($preferredTop, $borderTop - 8 - $height)
+        if ($top -lt $area.Top + $inset) {
+            # Keep the overlay clear of the captured cards in shorter windows.
+            $top = $area.Bottom - $height - $inset
+        }
+        $indicator.SetBounds($left, $top, $width, $height)
+        if (!$indicator.Visible) { $indicator.Show() }
+    } finally {
+        [AugmentWindow]::RestoreScreenCoordinates($previousCoordinates)
+    }
+}
+
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 350
+$watch = @{ Layout=$null; LastScan=[DateTime]::MinValue; Missing=0; Area=[Drawing.Rectangle]::Empty;
+    Names=$null; Signatures=$null; Attempts=$null }
+function Clear-AutomaticOffer {
+    if ($indicator.Visible) { $indicator.Hide() }
+    $watch.Layout = $null
+}
+
+$liveChampion = @{ Client=$null; GameProcess=0; Confirmed=$false; RiotId=$null; Task=$null; Cancellation=$null;
+    Attempt=0; NextAttempt=[DateTime]::MinValue }
+try {
+    Add-Type -Path (Join-Path $PSScriptRoot 'LiveChampionClient.cs') -ReferencedAssemblies System.dll,System.Core.dll,System.Net.Http.dll,System.Web.Extensions.dll
+    $liveChampion.Client = [LiveChampionClient]::new((Join-Path $PSScriptRoot 'riotgames.pem'))
+} catch {
+    if ($SelfTest) { throw }
+    Write-Verbose '라이엇 로컬 API를 초기화하지 못해 픽창 인식을 사용합니다.'
+}
+
+$riotProfile = @{
+    RiotId=$null; Task=$null; Cancellation=$null; NextRead=[DateTime]::MinValue
+}
+
+function Set-RiotIdClipboard([string]$Id) {
+    [Windows.Forms.Clipboard]::SetText($Id)
+}
+
+$copyIdButton.Add_Click({
+    try {
+        Set-RiotIdClipboard $nicknameLabel.Text
+        $copyIdTip.Show('복사완료', $copyIdButton, 0, $copyIdButton.Height, 1100)
+    } catch {
+        $copyIdTip.Show('복사하지 못했어요. 다시 눌러 주세요.', $copyIdButton, 0, $copyIdButton.Height, 1600)
+    }
+})
+
+function Update-RiotProfile {
+    $now = [DateTime]::UtcNow
+    if ($riotProfile.Task -and $riotProfile.Task.IsCompleted) {
+        try { $riotProfile.RiotId = $riotProfile.Task.GetAwaiter().GetResult() }
+        catch { $riotProfile.RiotId = $null }
+        $riotProfile.Task = $null
+        $riotProfile.NextRead = $now.AddSeconds(4)
+    }
+    $inGameId = if ($liveChampion.RiotId -and [AugmentWindow]::GameWindowExists()) { $liveChampion.RiotId }
+    if ($inGameId -notmatch '^[^#\r\n]+#[^#\r\n]+$') { $inGameId = $null }
+    if (!$inGameId -and !$riotProfile.Task -and $now -ge $riotProfile.NextRead) {
+        $riotProfile.Task = $liveChampion.Client.ReadLobbyAsync($riotProfile.Cancellation.Token)
+    }
+    $id = if ($inGameId) { $inGameId } else { $riotProfile.RiotId }
+    $caption = if ($id) { $id } else { $nicknamePending }
+    if ($nicknameLabel.Text -ceq $caption) { return }
+    $nicknameLabel.Text = $caption
+    $rightPadding = 24 + $copyIdButton.Width + 8
+    $nicknameLabel.Width = [Math]::Min($nicknameLabel.PreferredWidth, $homePanel.ClientSize.Width - $nicknameLabel.Left - $rightPadding)
+    $copyIdButton.Left = $nicknameLabel.Right + 8
+    $copyIdButton.Top = $nicknameLabel.Top + [int](($nicknameLabel.Height - $copyIdButton.Height) / 2)
+    $copyIdButton.Visible = [bool]$id
+}
+
+$riotProfileTimer = [Windows.Forms.Timer]::new()
+$riotProfileTimer.Interval = 400
+$riotProfileTimer.Add_Tick({ Update-RiotProfile })
+
+$matchmaking = @{
+    Read=$null; ReadStarted=[DateTime]::MinValue; NextRead=[DateTime]::MinValue
+    ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0
+    Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
+}
+
+function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons) {
+    $matchLabel.Text = $Text
+    $acceptMatchButton.Visible = $acceptMatchButton.Enabled = $ShowButtons
+    $declineMatchButton.Visible = $declineMatchButton.Enabled = $ShowButtons
+}
+
+function Test-MatchmakingResponsePending([DateTime]$Now) {
+    return !$matchmaking.Reply -and $matchmaking.ProcessId -ne 0 -and
+        $matchmaking.ProcessId -ne $matchmaking.RespondedProcessId -and
+        ($Now - $matchmaking.LastReady).TotalSeconds -lt 2.5
+}
+
+function Send-MatchmakingResponse([bool]$Accept, [switch]$Automatic) {
+    if (!(Test-MatchmakingResponsePending ([DateTime]::UtcNow))) { return }
+
+    $matchmaking.Accepted = $Accept
+    $matchmaking.Automatic = $Automatic.IsPresent
+    $matchmaking.RespondedProcessId = $matchmaking.ProcessId
+    $notice = if ($Automatic) { '자동 수락 중' } else { '응답 전송 중' }
+    Set-MatchmakingPrompt $notice $false
+    $matchmaking.Reply = $liveChampion.Client.RespondToReadyCheckAsync(
+        $matchmaking.ProcessId, $Accept, $riotProfile.Cancellation.Token)
+}
+
+$acceptMatchButton.Add_Click({ Send-MatchmakingResponse $true })
+$declineMatchButton.Add_Click({ Send-MatchmakingResponse $false })
+
+function Update-Matchmaking {
+    $now = [DateTime]::UtcNow
+    if ($matchmaking.Reply) {
+        if (!$matchmaking.Reply.IsCompleted) { return }
+        try {
+            $sent = $matchmaking.Reply.GetAwaiter().GetResult()
+            $matchmaking.Notice = if (!$sent) { '응답 시간 종료' }
+                elseif ($matchmaking.Automatic) { '자동 수락 완료' }
+                elseif ($matchmaking.Accepted) { '수락 완료' } else { '거절 완료' }
+        } catch { $matchmaking.Notice = '롤에서 확인 필요' }
+        $matchmaking.Reply = $null
+        $matchmaking.NoticeUntil = $now.AddSeconds(3)
+        $matchmaking.NextRead = $now
+    }
+
+    if ($matchmaking.Read -and $matchmaking.Read.IsCompleted) {
+        try {
+            $activity = $matchmaking.Read.GetAwaiter().GetResult()
+            $matchmaking.ProcessId = $activity.ReadyProcessId
+            Set-ChampionPickerSnapshot $activity.Selection $matchmaking.ReadStarted
+            if ($matchmaking.ProcessId -ne $matchmaking.RespondedProcessId) {
+                $matchmaking.RespondedProcessId = 0
+            }
+            $matchmaking.LastReady = $matchmaking.ReadStarted
+        } catch {
+            $matchmaking.ProcessId = 0
+            Set-ChampionPickerSnapshot $null
+        }
+        $matchmaking.Read = $null
+    }
+
+    if ([AugmentWindow]::GameWindowExists()) {
+        $matchmaking.ProcessId = 0
+        Set-ChampionPickerSnapshot $null
+        Set-MatchmakingPrompt '' $false
+        return
+    }
+    if (!$matchmaking.Read -and $now -ge $matchmaking.NextRead) {
+        $matchmaking.Read = $liveChampion.Client.ReadLobbyActivityAsync($riotProfile.Cancellation.Token)
+        $matchmaking.ReadStarted = $now
+        $matchmaking.NextRead = $now.AddSeconds(1)
+    }
+
+    $pending = Test-MatchmakingResponsePending $now
+    if ($pending -and $autoAcceptOption.Checked) {
+        Send-MatchmakingResponse $true -Automatic
+        return
+    }
+    $prompt = if ($pending) { '매칭 완료' }
+        elseif ($now -lt $matchmaking.NoticeUntil) { $matchmaking.Notice }
+        else { '' }
+    Set-MatchmakingPrompt $prompt $pending
+}
+
+$liveStats = @{ GameProcess=0; Cancellation=$null; Task=$null; NextRead=[DateTime]::MinValue; BaseHeight=0 }
+
+function Reset-LiveStats {
+    if ($liveStats.Cancellation) {
+        $liveStats.Cancellation.Cancel()
+        $liveStats.Cancellation.Dispose()
+    }
+    $liveStats.Cancellation = $null
+    $liveStats.Task = $null
+    $liveStats.GameProcess = 0
+    $liveStats.NextRead = [DateTime]::MinValue
+    if ($liveStatsPanel.Visible) {
+        $liveStatsPanel.Hide()
+        $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,$liveStats.BaseHeight)
+    }
+}
+
+function Update-LiveStats([uint32]$GameProcess) {
+    if ($liveStats.GameProcess -ne $GameProcess) { Reset-LiveStats }
+    if (!$GameProcess -or $pickerPanel.Visible -or $form.WindowState -eq 'Minimized') { return }
+
+    if (!$liveStats.GameProcess) {
+        $liveStats.GameProcess = $GameProcess
+        $liveStats.Cancellation = [Threading.CancellationTokenSource]::new()
+        $liveStats.BaseHeight = $form.ClientSize.Height
+        Set-LiveStatsValues $null '능력치 연결 중'
+        $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,($liveStatsPanel.Bottom + $statsGroup.Left))
+        $liveStatsPanel.Show()
+    }
+    if ($liveStats.Task -and $liveStats.Task.IsCompleted) {
+        try { $snapshot = $liveStats.Task.GetAwaiter().GetResult() }
+        catch { $snapshot = $null }
+        $liveStats.Task = $null
+        if ($snapshot) { Set-LiveStatsValues $snapshot '' }
+        else { Set-LiveStatsValues $null '능력치 연결 대기 중' }
+    }
+    $now = [DateTime]::UtcNow
+    if (!$liveStats.Task -and $now -ge $liveStats.NextRead) {
+        $liveStats.Task = $liveChampion.Client.ReadStatsAsync($liveStats.Cancellation.Token)
+        $liveStats.NextRead = $now.AddSeconds(2)
+    }
+}
+
+$riotProfileTimer.Add_Tick({ Update-LiveStats ([AugmentWindow]::GameWindowProcessId()) })
+$riotProfileTimer.Add_Tick({ Update-Matchmaking })
+$riotProfileTimer.Add_Tick({ Update-ChampionPicker })
+
+function Reset-LiveChampion {
+    if ($liveChampion.Cancellation) {
+        $liveChampion.Cancellation.Cancel()
+        $liveChampion.Cancellation.Dispose()
+    }
+    $liveChampion.Cancellation = $null
+    $liveChampion.Task = $null
+    $liveChampion.GameProcess = 0
+    $liveChampion.Confirmed = $false
+    $liveChampion.RiotId = $null
+    $liveChampion.Attempt = 0
+    $liveChampion.NextAttempt = [DateTime]::MinValue
+}
+
+function Update-LiveChampion([uint32]$GameProcess) {
+    if (!$liveChampion.Client -or !$GameProcess) { return $false }
+    if ($liveChampion.GameProcess -ne $GameProcess) {
+        Reset-LiveChampion
+        $liveChampion.GameProcess = $GameProcess
+        $liveChampion.Cancellation = [Threading.CancellationTokenSource]::new()
+    }
+    if ($liveChampion.Confirmed) { return $false }
+
+    $pending = $liveChampion.Task
+    if (!$pending) {
+        if ([DateTime]::UtcNow -ge $liveChampion.NextAttempt) {
+            $liveChampion.Task = $liveChampion.Client.ReadAsync($liveChampion.Cancellation.Token)
+            $liveChampion.Attempt++
+        }
+        return $false
+    }
+    if (!$pending.IsCompleted) { return $false }
+
+    $liveChampion.Task = $null
+    $retrySeconds = @(2,4,8,15)[[Math]::Min($liveChampion.Attempt - 1,3)]
+    $liveChampion.NextAttempt = [DateTime]::UtcNow.AddSeconds($retrySeconds)
+    try { $player = $pending.GetAwaiter().GetResult() }
+    catch { return $false }
+    if (!$player) { return $false }
+    if ($player.RiotId) { $liveChampion.RiotId = $player.RiotId }
+    $name = $player.Champion
+    if (!$name) { return $false }
+
+    $pickCatalog = Get-ChampionSelectCatalog
+    $id = $pickCatalog.Names[(Normalize-Name $name)]
+    if (!$id) { return $false }
+    $liveChampion.Confirmed = $true
+    if ($script:activeChampion -and $script:activeChampion.Id -eq $id) { return $false }
+
+    $champion = $pickCatalog.Champions[$id]
+    try { Set-ChampionAugmentStats $champion $pickCatalog.Augments 'auto' }
+    catch {
+        $script:activeChampion = $null
+        $championInput.Text = $champion.Name
+        $status.Text = "$($champion.Name) 확인 · ARAMKit 증강 통계를 적용하지 못했어요."
+        Update-KitSourceLabel
+    }
+    return $true
+}
+
+$timer.Add_Tick({
+    try {
+        [uint32]$gameProcess = 0
+        $game = [AugmentWindow]::ForegroundGameArea([ref]$gameProcess)
+        if ($game.IsEmpty) {
+            if ($timer.Interval -ne 350) { $timer.Interval = 350 }
+            $watch.Area = [Drawing.Rectangle]::Empty
+            Clear-AutomaticOffer
+            if ($liveChampion.GameProcess -and ![AugmentWindow]::GameWindowExists()) { Reset-LiveChampion }
+            Update-ChampionSelect
+            return
+        }
+        $script:champSelect.SawGame = $true
+        $liveChampionChanged = Update-LiveChampion $gameProcess
+        if ($watch.Area -ne $game) {
+            Clear-AutomaticOffer
+            $watch.Area = $game
+            $watch.Missing = 0
+        }
+        $border = [OfferScreen]::BorderBand($game.Size)
+        $screenBorder = $border
+        $screenBorder.Offset($game.Location)
+        $frame = [AugmentWindow]::CaptureRegion($screenBorder)
+        try { $layout = [OfferScreen]::Detect($frame, $game.Size, $border.Location, $watch.Layout) }
+        finally { $frame.Dispose() }
+        if (!$layout) {
+            if ($timer.Interval -ne 550) { $timer.Interval = 550 }
+            if ($watch.Missing -lt 2) { $watch.Missing++ }
+            if ($watch.Missing -eq 2 -and $watch.Layout) {
+                Clear-AutomaticOffer
+            }
+            $monitorStatus.Text = '롤 경기 화면 감지 · 증강 선택 대기 중'
+            return
+        }
+        if ($timer.Interval -ne 350) { $timer.Interval = 350 }
+        $watch.Missing = 0
+        $layoutChanged = $layout -ne $watch.Layout
+        if ($liveChampionChanged -and !$layoutChanged -and $indicator.Visible) {
+            Show-Offer $watch.Names $game
+        }
+        if ($layoutChanged) {
+            if (!$script:kitAugmentNames.Count) {
+                $shared = Get-KitSnapshot
+                $augmentCatalog = if ($shared) { $shared.names } else { (Get-ChampionSelectCatalog).Augments }
+                $script:kitAugmentNames = New-KitAugmentNameIndex $augmentCatalog $script:catalog.Entries
+            }
+            $watch.Layout = $layout
+            $watch.Names = [string[]]::new($layout.Count)
+            $watch.Signatures = [System.UInt64[]]::new($layout.Count)
+            $watch.Attempts = [int[]]::new($layout.Count)
+        }
+        $now = [DateTime]::UtcNow
+        $elapsed = ($now - $watch.LastScan).TotalMilliseconds
+        if (!$layoutChanged -and $elapsed -lt 550) { return }
+
+        $titles = $layout.TitleBand($game.Size)
+        $screenTitles = $titles
+        $screenTitles.Offset($game.Location)
+        $frame = [AugmentWindow]::CaptureRegion($screenTitles)
+        try {
+            $changed = @(for ($i = 0; $i -lt $layout.Count; $i++) {
+                $signature = [OfferScreen]::TitleSignature($frame, $layout.Title($game.Size, $i), $titles.Location)
+                if ($layoutChanged -or $signature -ne $watch.Signatures[$i]) {
+                    $watch.Signatures[$i] = $signature
+                    $watch.Names[$i] = ''
+                    $watch.Attempts[$i] = 0
+                    $i
+                }
+            })
+            if ($changed.Count) {
+                $read = @(Get-CardNames $frame $game.Size $titles.Location $layout -Indices $changed -Quick)
+                for ($i = 0; $i -lt $changed.Count; $i++) {
+                    $watch.Names[$changed[$i]] = $read[$i]
+                    $watch.Attempts[$changed[$i]] = 1
+                }
+            } else {
+                if ($elapsed -lt 900) { return }
+                $unread = 0..($layout.Count - 1) | Where-Object { !$watch.Names[$_] -and $watch.Attempts[$_] -eq 1 } | Select-Object -First 1
+                if ($null -eq $unread) { return }
+                if ($script:augmentIconMatcher) {
+                    $title = $layout.Title($game.Size,$unread)
+                    $aboveTitle = [Drawing.Rectangle]::FromLTRB(
+                        $title.Left,([int][Math]::Floor($game.Height * .135)),$title.Right,$title.Bottom)
+                    $retryArea = $aboveTitle
+                    $retryArea.Offset($game.Location)
+                    $retryFrame = [AugmentWindow]::CaptureRegion($retryArea)
+                    try {
+                        if ([OfferScreen]::TitleSignature($retryFrame,$title,$aboveTitle.Location) -ne $watch.Signatures[$unread]) { return }
+                        $keys = @(Get-AugmentVisualCandidates $retryFrame $game.Size $aboveTitle.Location $layout $unread)
+                        $watch.Names[$unread] = Get-CardNames $retryFrame $game.Size $aboveTitle.Location $layout -Indices $unread -RetryKeys $keys
+                    } finally { $retryFrame.Dispose() }
+                } else {
+                    $watch.Names[$unread] = Get-CardNames $frame $game.Size $titles.Location $layout -Indices $unread
+                }
+                $watch.Attempts[$unread] = 2
+            }
+            $watch.LastScan = [DateTime]::UtcNow
+        } finally { $frame.Dispose() }
+        $matches = @($watch.Names | Where-Object { $_ }).Count
+        $monitorStatus.Text = "증강 화면 감지 · $($layout.Count)장 중 ${matches}장 인식"
+        if ($matches -gt 0) { Show-Offer $watch.Names $game }
+        elseif ($indicator.Visible) { $indicator.Hide() }
+    } catch {
+        Clear-AutomaticOffer
+        $watch.LastScan = [DateTime]::UtcNow
+        $monitorStatus.Text = '롤 화면을 읽지 못했어요. 게임 화면이 앞에 있는지 확인해 주세요.'
+    }
+})
+$form.Add_Shown({
+    $shared = Get-KitSnapshot
+    if ($shared) { $script:kitAugmentNames = New-KitAugmentNameIndex $shared.names $script:catalog.Entries }
+    Initialize-AugmentVisualHints
+    Update-KitSourceLabel
+    if (!$SelfTest) { Start-AramKitUpdates }
+    if (!$SelfTest -and $liveChampion.Client) {
+        $riotProfile.Cancellation = [Threading.CancellationTokenSource]::new()
+        $riotProfileTimer.Start()
+    }
+    if (!$script:ocr) {
+        $monitorStatus.Text = '자동 감지에 필요한 Windows 한국어 OCR을 사용할 수 없어요.'
+    } else {
+        $monitorStatus.Text = '자동 감지 켜짐 · 롤 경기 화면 대기 중'
+        if (!$SelfTest) { $timer.Start() }
+    }
+})
+$form.Add_FormClosed({
+    $timer.Stop()
+    $timer.Dispose()
+    $riotProfileTimer.Stop()
+    $riotProfileTimer.Dispose()
+    $copyIdTip.Dispose()
+    $pickerTips.Dispose()
+    if ($brandImage) { $brandImage.Dispose() }
+    foreach ($portrait in $script:championPicker.Portraits.Values) { $portrait.Dispose() }
+    if ($riotProfile.Cancellation) {
+        $riotProfile.Cancellation.Cancel()
+        $riotProfile.Cancellation.Dispose()
+    }
+    $indicator.Dispose()
+    Reset-LiveStats
+    Reset-LiveChampion
+    if ($liveChampion.Client) { $liveChampion.Client.Dispose() }
+    Stop-AramKitUpdates
+})
+
+if ($StatsFixtureFolder) {
+    $pickCatalog = Get-ChampionSelectCatalog
+    $champion = $pickCatalog.Champions['22']
+    $fixture = Get-Content -LiteralPath (Join-Path $StatsFixtureFolder 'aramkit-22.json') -Raw -Encoding UTF8
+    $script:kitSnapshots['22'] = Read-KitSnapshot $fixture '22'
+    $form.StartPosition = 'Manual'
+    $form.Location = [Drawing.Point]::new(-2000,-1500)
+    $form.Show()
+    $script:openedPage = $null
+    function Open-StatsPage([string]$Url) { $script:openedPage = $Url }
+    $statsButton.PerformClick()
+    if ($script:openedPage -ne 'https://aramkit.com/ko-KR/champions') { throw 'Empty input did not open the Korean ARAMKit champion list.' }
+    $championInput.Text = '라이즈'
+    $enter = [Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Enter)
+    $onKeyDown = $championInput.GetType().GetMethod('OnKeyDown', [Reflection.BindingFlags]'Instance,NonPublic')
+    $null = $onKeyDown.Invoke($championInput, @($enter))
+    if (!$enter.SuppressKeyPress -or $script:openedPage -ne 'https://aramkit.com/ko-KR/champions/ryze') {
+        throw 'Enter did not open the Korean ARAMKit page for Ryze.'
+    }
+    $championInput.Text = 'Lee Sin'
+    $statsButton.PerformClick()
+    if ($script:openedPage -ne 'https://aramkit.com/ko-KR/champions/leesin') { throw 'The English champion name did not open the Korean ARAMKit champion page.' }
+    $championInput.Text = '애쉬'
+    $statsButton.PerformClick()
+    if ($script:openedPage -ne 'https://aramkit.com/ko-KR/champions/ashe' -or !$homePanel.Visible -or
+        !$script:activeChampion -or $script:activeChampion.Name -ne '애쉬' -or $kitSourceLabel.Text -notmatch 'ARAMKit') {
+        throw 'The button did not open the Korean ARAMKit page and apply overlay stats.'
+    }
+    if ((Find-CardName @('로켓 배송')) -ne '초장거리 저격' -or
+        (Find-CardName @('퀘스트: 우르프의 챔피언')) -ne '우르프의 챔피언') {
+        throw 'Known alternate augment names did not resolve.'
+    }
+    $snapshot = Get-KitSnapshot '22'
+    $rows = @(Get-KitAugmentRows $snapshot)
+    $ranks = @(Get-RankedChampionAugments $rows (Get-KitSnapshot).names)
+    foreach ($type in @('prismatic','gold','silver')) {
+        $group = @($ranks | Where-Object Rarity -eq $type)
+        $actualRanks = $group | ForEach-Object { $_.Rank }
+        if (($actualRanks -join '|') -ne ((1..$group.Count) -join '|')) { throw "Incorrect ranks in $type." }
+    }
+    $top = @($ranks | Where-Object Rarity -eq 'prismatic' | Select-Object -First 2)
+    $first = $top[0]
+    $raw = $snapshot.ById[[string]$first.Stats.id]
+    if ($first.Stats.sampleCount -ne $raw.sampleCount -or $first.Stats.winRate -ne $raw.winRate -or
+        $first.Stats.pickRate -ne $raw.pickRate) {
+        throw 'Displayed sample, win rate or pick rate did not match ARAMKit.'
+    }
+    $firstName = $first.Name
+    $expectedPick = Format-StatsRate $raw.pickRate $raw.sampleCount
+    if ($StatsPreview) {
+        $image = [Drawing.Bitmap]::new($form.Width,$form.Height)
+        try {
+            $form.DrawToBitmap($image,[Drawing.Rectangle]::new(0,0,$image.Width,$image.Height))
+            $image.Save($StatsPreview,[Drawing.Imaging.ImageFormat]::Png)
+        } finally { $image.Dispose() }
+    }
+    $sample = @{ Rank=3; Stats=[pscustomobject]@{winRate=0.52;pickRate=0.012;sampleCount=2999} }
+    $samplePrefix = ('3위 · 승률 {0:P1}' -f 0.52) + [Environment]::NewLine + ('픽률 {0:P2}' -f 0.012)
+    if ((Get-CardStatsText $null $sample) -ne ($samplePrefix + (' (⚠ {0:N0}게임)' -f 2999))) {
+        throw 'The low-sample card did not show rank, win rate, pick rate and warned game count.'
+    }
+    $sample.Stats.sampleCount = 3000
+    if ((Get-CardStatsText $null $sample) -ne ($samplePrefix + (' ({0:N0}게임)' -f 3000))) {
+        throw 'Low-sample warning boundary failed.'
+    }
+
+
+    $offer = [string[]]@($firstName, $top[1].Name, '', '유레카')
+    Show-Offer $offer ([Drawing.Rectangle]::new(-2000,-1500,1920,1080))
+    $expectedWin = '1위 · 승률 {0:P1}' -f $first.Stats.winRate
+    $expectedCard = $expectedWin + [Environment]::NewLine + "픽률 $expectedPick"
+    if (!$indicator.Visible -or $indicatorCards[0].Text -ne ($firstName + [Environment]::NewLine + $expectedCard) -or
+        $indicatorCards[1].Text -notmatch '\r?\n2위 · 승률' -or
+        $indicatorCards[2].Text -ne '인식 못 함' -or
+        $indicatorCards[3].Text -notmatch '^유레카\r?\n\d+위 · 승률' -or $indicatorCards[3].Width -lt 100) {
+        throw 'Champion augment statistics did not appear on the cards.'
+    }
+    if ($StatsPreview) {
+        $image = [Drawing.Bitmap]::new($indicator.Width,$indicator.Height)
+        try {
+            $indicator.Update()
+            $indicator.DrawToBitmap($image,[Drawing.Rectangle]::new(0,0,$image.Width,$image.Height))
+            $image.Save(([IO.Path]::ChangeExtension($StatsPreview,'offer.png')),[Drawing.Imaging.ImageFormat]::Png)
+        } finally { $image.Dispose() }
+    }
+    Clear-AutomaticOffer
+    $championInput.Text = '아리'
+    if ($script:activeChampion) { throw 'Previous champion stats were not cleared.' }
+    Update-ChampionSelectChoice '22' $pickCatalog
+    Update-ChampionSelectChoice '22' $pickCatalog
+    if (!$script:activeChampion -or $script:activeChampion.Source -ne 'auto' -or
+        $script:activeChampion.Id -ne '22' -or $championInput.Text -ne '애쉬') {
+        throw 'Automatically selected champion did not apply to the augment statistics.'
+    }
+    Clear-AutomaticChampion '챔피언 선택 대기 중'
+    Write-Output "Champion augment stats OK: $($champion.Name), ARAMKit v$($snapshot.patch), browser route, ranks by rarity and 3,000-game warning threshold."
+}
+
+if ($PreviewPath) {
+    $form.StartPosition = 'Manual'
+    $form.Location = [Drawing.Point]::new(-2000, -1500)
+    if (!$form.Visible) { $form.Show() }
+    $form.Update()
+    Show-Offer $expected ([Drawing.Rectangle]::new(-2000, -1500, 1920, 1080))
+    if (!$indicator.Visible -or $table.ColumnStyles[3].Width -ne 0 -or
+        @($indicatorCards[0..2] | Where-Object { $_.Text -notmatch '전체 픽률 [0-9]+[.,][0-9]{2}%' }).Count) {
+        throw 'Automatic indicator did not display the card data.'
+    }
+    Clear-AutomaticOffer
+    if ($indicator.Visible) { throw 'Automatic indicator did not hide.' }
+    $preview = New-Object Drawing.Bitmap($form.Width, $form.Height)
+    try {
+        $form.DrawToBitmap($preview, (New-Object Drawing.Rectangle(0,0,$preview.Width,$preview.Height)))
+        $preview.Save($PreviewPath,[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $preview.Dispose(); $form.Close(); $form.Dispose() }
+    return
+}
+if ($SelfTest) { $form.Dispose(); return }
+[Windows.Forms.Application]::Run($form)
+$form.Dispose()

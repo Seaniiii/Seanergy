@@ -1,0 +1,16 @@
+/Seanergy.exe
+/*.pdb
+/aramkit-catalog.json
+/aramkit-*.json
+/aramhex-cn.json
+/.codex/
+/.playwright-mcp/
+/logs/
+/outputs/
+/dist/
+*.log
+*.lnk
+*.zip
+.env
+.env.*
+lockfile
