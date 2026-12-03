@@ -40,10 +40,15 @@ function Format-StatsRate($Rate, $Sample) {
     return '{0} ({1}{2:N0}게임)' -f $percent,$warning,$Sample
 }
 
+function Test-SameKitRelease($First, $Second) {
+    return $First -and $Second -and $First.patch -eq $Second.patch -and
+        $First.revision -eq $Second.revision -and $First.build -eq $Second.build
+}
+
 function Format-KitSource($Snapshot, $Catalog) {
     if (!$Snapshot) { return 'ARAMKit 전체 구간 · 데이터 확인 중' }
     $matches = Get-KitValue $Snapshot 'allMatches'
-    if (!$matches -and $Catalog -and $Snapshot.revision -eq $Catalog.revision -and $Snapshot.build -eq $Catalog.build) {
+    if (!$matches -and (Test-SameKitRelease $Snapshot $Catalog)) {
         $matches = Get-KitValue $Catalog 'allMatches'
     }
     $label = "ARAMKit 전체 구간 · v$($Snapshot.patch) 패치"

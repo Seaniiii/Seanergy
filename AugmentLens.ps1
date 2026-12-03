@@ -836,7 +836,8 @@ function Set-LiveTeams($Players) {
 
 function Update-KitSourceLabel {
     $catalog = Get-KitSnapshot
-    $snapshot = if ($script:activeChampion -and $script:activeChampion.Entries.Count) {
+    $snapshot = if ($script:activeChampion -and $script:activeChampion.Entries.Count -and
+        (!$catalog -or (Test-SameKitRelease $script:activeChampion.Snapshot $catalog))) {
         $script:activeChampion.Snapshot
     } else { $catalog }
     $kitSourceLabel.Text = Format-KitSource $snapshot $catalog
@@ -850,7 +851,9 @@ function Set-ChampionAugmentStats($Champion, $Catalog, [string]$SelectionSource)
     $snapshot = Get-KitSnapshot $Champion.Id
     $shared = Get-KitSnapshot
     $names = if ($shared) { $shared.names } else { $Catalog }
-    $augments = @(Get-RankedChampionAugments @(Get-KitAugmentRows $snapshot) $names)
+    $augments = @(if (!$shared -or (Test-SameKitRelease $snapshot $shared)) {
+        Get-RankedChampionAugments @(Get-KitAugmentRows $snapshot) $names
+    })
     if (!$script:kitAugmentNames.Count) { $script:kitAugmentNames = New-KitAugmentNameIndex $names $script:catalog.Entries }
     if ($SelectionSource -eq 'auto') { $championInput.Text = $Champion.Name }
     $script:activeChampion = New-ChampionAugmentIndex $Champion $augments
@@ -930,6 +933,8 @@ function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null)
     if (!$Layout) { $Layout = [OfferScreen]::ModernLayout($Game.Size,$Names.Count,$false) }
     $shared = Get-KitSnapshot
     $champion = $script:activeChampion
+    $differentRelease = $shared -and $champion -and $champion.Snapshot -and
+        !(Test-SameKitRelease $champion.Snapshot $shared)
     $previousCoordinates = [AugmentWindow]::UsePhysicalScreenCoordinates()
     try {
         $area = [Drawing.Rectangle]::Intersect($Game,[Windows.Forms.SystemInformation]::VirtualScreen)
@@ -947,13 +952,14 @@ function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null)
             $key=Normalize-CardName $Names[$i]
             $entry=$script:kitAugmentNames[$key]
             $local=$script:catalog.Entries[$key]
-            $championEntry=if ($champion) { $champion.Entries[$key] }
+            $championEntry=if ($champion -and !$differentRelease) { $champion.Entries[$key] }
             $known=$entry -or $local -or $championEntry
             $plate.Text=if ($known) { $Names[$i] } else { '인식 못 함' }
             $kind=if ($championEntry) { $championEntry.Rarity } elseif ($entry) { $entry.rarity } elseif ($local) { $local.rarity }
             $plate.Rarity=switch ($kind) { silver {'◇ 실버'} gold {'◇ 골드'} prismatic {'◇ 프리즘'} default {''} }
             $plate.RankChampion=if ($champion) { $champion.Name } else { '' }
             $plate.Rank=if ($championEntry -and $null -ne $championEntry.Rank) { '{0}위' -f $championEntry.Rank }
+                elseif ($differentRelease -and $known) { '패치 갱신 중' }
                 elseif ($champion -and $known) { '집계 없음' } else { '' }
             $record=if ($shared -and $entry) { $shared.ById[$entry.id] }
             $plate.Pick=if ($record) { '{0:P2}' -f $record.pickRate } else { '—' }
@@ -1030,7 +1036,7 @@ $riotProfileTimer.Add_Tick({ Update-RiotProfile })
 
 $matchmaking = @{
     Read=$null; ReadStarted=[DateTime]::MinValue; NextRead=[DateTime]::MinValue
-    ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0
+    ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0; AutoAttemptedProcessId=0
     Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
     StartableLobby=$null; StoppableLobby=$null; Searching=$false
     SearchRequest=$null; Stopping=$false; SearchBlockedUntil=[DateTime]::MinValue
@@ -1068,7 +1074,7 @@ function Send-MatchmakingResponse([bool]$Accept, [switch]$Automatic) {
 
     $matchmaking.Accepted = $Accept
     $matchmaking.Automatic = $Automatic.IsPresent
-    $matchmaking.RespondedProcessId = $matchmaking.ProcessId
+    if ($Automatic) { $matchmaking.AutoAttemptedProcessId = $matchmaking.ProcessId }
     $notice = if ($Automatic) { '자동 수락 중' } else { '응답 전송 중' }
     Set-MatchmakingPrompt $notice $false
     $matchmaking.Reply = $liveChampion.Client.RespondToReadyCheckAsync(
@@ -1125,11 +1131,15 @@ function Update-Matchmaking {
         if (!$matchmaking.Reply.IsCompleted) { return }
         try {
             $sent = $matchmaking.Reply.GetAwaiter().GetResult()
+            if ($sent) { $matchmaking.RespondedProcessId = $matchmaking.ProcessId }
             $matchmaking.Notice = if (!$sent) { '응답 시간 종료' }
                 elseif ($matchmaking.Automatic) { '자동 수락 완료' }
                 elseif ($matchmaking.Accepted) { '수락 완료' } else { '거절 완료' }
         } catch { $matchmaking.Notice = '롤에서 확인 필요' }
         $matchmaking.Reply = $null
+        # Require a fresh ready check before retrying a failed or ambiguous response.
+        $matchmaking.LastReady = [DateTime]::MinValue
+        $matchmaking.Read = $null
         $matchmaking.NoticeUntil = $now.AddSeconds(3)
         $matchmaking.NextRead = $now
     }
@@ -1145,6 +1155,9 @@ function Update-Matchmaking {
             Set-ChampionPickerSnapshot $activity.Selection $matchmaking.ReadStarted
             if ($matchmaking.ProcessId -ne $matchmaking.RespondedProcessId) {
                 $matchmaking.RespondedProcessId = 0
+            }
+            if ($matchmaking.ProcessId -ne $matchmaking.AutoAttemptedProcessId) {
+                $matchmaking.AutoAttemptedProcessId = 0
             }
             $matchmaking.LastReady = $matchmaking.ReadStarted
         } catch {
@@ -1174,12 +1187,12 @@ function Update-Matchmaking {
     }
 
     $pending = Test-MatchmakingResponsePending $now
-    if ($pending -and $autoAcceptOption.Checked) {
+    if ($pending -and $autoAcceptOption.Checked -and $matchmaking.ProcessId -ne $matchmaking.AutoAttemptedProcessId) {
         Send-MatchmakingResponse $true -Automatic
         return
     }
-    $prompt = if ($pending) { '매칭 완료' }
-        elseif ($now -lt $matchmaking.NoticeUntil) { $matchmaking.Notice }
+    $prompt = if ($now -lt $matchmaking.NoticeUntil -and $matchmaking.Notice) { $matchmaking.Notice }
+        elseif ($pending) { '매칭 완료' }
         elseif ($matchmaking.Searching) { '매칭 중' }
         else { '' }
     $showStart = !$pending -and (Test-MatchmakingSearchActionAvailable $now $false)
@@ -1189,7 +1202,7 @@ function Update-Matchmaking {
 }
 
 $liveStats = @{ GameProcess=0; Cancellation=$null; Task=$null; NextRead=[DateTime]::MinValue; BaseHeight=0;
-    TeamsTask=$null; TeamsComplete=$false; PartialTeamsReads=0; NextTeamsRead=[DateTime]::MinValue }
+    TeamsTask=$null; TeamsComplete=$false; TeamPlayers=@(); NextTeamsRead=[DateTime]::MinValue }
 
 function Reset-LiveStats {
     if ($liveStats.Cancellation) {
@@ -1200,7 +1213,7 @@ function Reset-LiveStats {
     $liveStats.Task = $null
     $liveStats.TeamsTask = $null
     $liveStats.TeamsComplete = $false
-    $liveStats.PartialTeamsReads = 0
+    $liveStats.TeamPlayers = @()
     $liveStats.NextTeamsRead = [DateTime]::MinValue
     $liveStats.GameProcess = 0
     $liveStats.NextRead = [DateTime]::MinValue
@@ -1244,11 +1257,15 @@ function Update-LiveStats([uint32]$GameProcess) {
         catch { $players = $null }
         $liveStats.TeamsTask = $null
         if ($players) {
-            Set-LiveTeams $players
-            $liveStats.PartialTeamsReads++
-            $blue = @($players | Where-Object Team -eq 'ORDER').Count
-            $purple = @($players | Where-Object Team -eq 'CHAOS').Count
-            $liveStats.TeamsComplete = ($blue -ge 5 -and $purple -ge 5) -or $liveStats.PartialTeamsReads -ge 3
+            $liveStats.TeamPlayers = @(foreach ($side in 'ORDER','CHAOS') {
+                $incoming = @($players | Where-Object { $_.Team -eq $side -and ($_.Champion -or $_.DisplayName) })
+                $previous = @($liveStats.TeamPlayers | Where-Object Team -eq $side)
+                if ($incoming.Count -ge $previous.Count) { $incoming } else { $previous }
+            })
+            Set-LiveTeams $liveStats.TeamPlayers
+            $blue = @($liveStats.TeamPlayers | Where-Object Team -eq 'ORDER').Count
+            $purple = @($liveStats.TeamPlayers | Where-Object Team -eq 'CHAOS').Count
+            $liveStats.TeamsComplete = $blue -ge 5 -and $purple -ge 5
         }
     }
     if ($snapshot -and !$liveStats.TeamsComplete -and !$liveStats.TeamsTask -and $now -ge $liveStats.NextTeamsRead) {
