@@ -320,6 +320,10 @@ function Find-CardName([string[]]$Lines) {
             if ($match) { return $match }
         }
     }
+    # Thin strokes in the Korean card title are consistently read as 권가.
+    if ($Lines.Count -and (Normalize-CardName $Lines[0]) -eq '권가') {
+        return Get-CardNameForKey '퀸카'
+    }
     return ''
 }
 
@@ -1496,7 +1500,8 @@ if ($StatsFixtureFolder) {
         throw 'The button did not open the Korean ARAMKit page and apply overlay stats.'
     }
     if ((Find-CardName @('로켓 배송')) -ne '초장거리 저격' -or
-        (Find-CardName @('퀘스트: 우르프의 챔피언')) -ne '우르프의 챔피언') {
+        (Find-CardName @('퀘스트: 우르프의 챔피언')) -ne '우르프의 챔피언' -or
+        (Find-CardName @('권가','저항')) -ne '퀸카') {
         throw 'Known alternate augment names did not resolve.'
     }
     $snapshot = Get-KitSnapshot '22'
