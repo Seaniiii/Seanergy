@@ -47,7 +47,7 @@ function Update-AramKitStatistics {
                 Update-KitSourceLabel
             }
             if (($catalogChanged -or ($championChanged -and $id -eq $state.Requested)) -and $indicator.Visible) {
-                Show-Offer $watch.Names $watch.Area
+                Show-Offer $watch.Names $watch.Area $watch.Layout
             }
             return
         }

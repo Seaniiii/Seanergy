@@ -925,12 +925,14 @@ function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null)
     if ($Names.Count -notin 3,4) { return }
     if (!$Layout) { $Layout = [OfferScreen]::ModernLayout($Game.Size,$Names.Count,$false) }
     $shared = Get-KitSnapshot
+    $champion = $script:activeChampion
     $previousCoordinates = [AugmentWindow]::UsePhysicalScreenCoordinates()
     try {
         $area = [Drawing.Rectangle]::Intersect($Game,[Windows.Forms.SystemInformation]::VirtualScreen)
         if ($area.Width -lt 48 -or $area.Height -lt 48) { $area = $Game }
         $width = [int][Math]::Min(288,[Math]::Min($Layout.Spacing-8,$area.Width/$Names.Count-4))
         $height = if ($width -lt 196) { 96 } elseif ($width -lt 276) { 80 } else { 74 }
+        if ($champion) { $height += [SeanergyOfferPlate]::RankRowHeight }
         $top = [Math]::Min($area.Top+[int]($area.Height*.06), $Game.Top+[OfferScreen]::BorderBand($Game.Size).Top-$height-8)
         if ($top -lt $area.Top+4) { $top=$area.Bottom-$height-8 }
         $indicator.SetBounds($area.Left,$top,$area.Width,$height)
@@ -941,14 +943,19 @@ function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null)
             $key=Normalize-CardName $Names[$i]
             $entry=$script:kitAugmentNames[$key]
             $local=$script:catalog.Entries[$key]
-            $known=$entry -or $local
+            $championEntry=if ($champion) { $champion.Entries[$key] }
+            $known=$entry -or $local -or $championEntry
             $plate.Text=if ($known) { $Names[$i] } else { '인식 못 함' }
-            $kind=if ($entry) { $entry.rarity } elseif ($local) { $local.rarity }
+            $kind=if ($championEntry) { $championEntry.Rarity } elseif ($entry) { $entry.rarity } elseif ($local) { $local.rarity }
             $plate.Rarity=switch ($kind) { silver {'◇ 실버'} gold {'◇ 골드'} prismatic {'◇ 프리즘'} default {''} }
+            $plate.RankChampion=if ($champion) { $champion.Name } else { '' }
+            $plate.Rank=if ($championEntry -and $null -ne $championEntry.Rank) { '{0}위' -f $championEntry.Rank }
+                elseif ($champion -and $known) { '집계 없음' } else { '' }
             $record=if ($shared -and $entry) { $shared.ById[$entry.id] }
             $plate.Pick=if ($record) { '{0:P2}' -f $record.pickRate } else { '—' }
             $plate.Sample=if (!$record) { '—' } elseif ($record.sampleCount -lt $lowSampleThreshold) { '⚠ {0:N0}' -f $record.sampleCount } else { '{0:N0}' -f $record.sampleCount }
-            $plate.AccessibleName="$($plate.Text) $($plate.Rarity) 전체 픽률 $($plate.Pick) 표본 $($plate.Sample)"
+            $rankDescription=if ($plate.Rank) { " $($plate.RankChampion) 기준 등급 내 순위 $($plate.Rank)" } else { '' }
+            $plate.AccessibleName="$($plate.Text) $($plate.Rarity)$rankDescription 전체 픽률 $($plate.Pick) 표본 $($plate.Sample)"
             $x=[int]($Game.Left+$Layout.Center($Game.Size,$i)-$area.Left-$width/2)
             $plate.SetBounds($x,0,$width,$height)
             $plate.Invalidate()
@@ -1520,9 +1527,10 @@ if ($StatsFixtureFolder) {
     $overall = (Get-KitSnapshot).ById[[string]$first.Stats.id]
     if (!$indicator.Visible -or $indicatorCards[0].Text -ne $firstName -or
         $indicatorCards[0].Pick -ne ('{0:P2}' -f $overall.pickRate) -or
-        $indicatorCards[0].AccessibleName -match '승률|[0-9]위' -or
-        $indicatorCards[2].Text -ne '인식 못 함' -or $indicatorCards[3].Text -ne '유레카') {
-        throw 'Overlay did not preserve global pick data and slot identity.'
+        $indicatorCards[0].RankChampion -ne '애쉬' -or $indicatorCards[0].Rank -ne '1위' -or
+        $indicatorCards[1].Rank -ne '2위' -or $indicatorCards[0].AccessibleName -match '승률' -or
+        $indicatorCards[2].Text -ne '인식 못 함' -or $indicatorCards[2].Rank -or $indicatorCards[3].Text -ne '유레카') {
+        throw 'Overlay did not display champion ranks, global pick data and slot identity.'
     }
     if ($StatsPreview) {
         $image = [Drawing.Bitmap]::new($indicator.Width,$indicator.Height)
@@ -1542,7 +1550,7 @@ if ($StatsFixtureFolder) {
         throw 'Automatically selected champion did not apply to the augment statistics.'
     }
     Clear-AutomaticChampion '챔피언 선택 대기 중'
-    Write-Output "Champion augment stats OK: $($champion.Name), ARAMKit v$($snapshot.patch), browser route, internal ranks and public overlay fields."
+    Write-Output "Champion augment stats OK: $($champion.Name), ARAMKit v$($snapshot.patch), browser route, overlay ranks and global pick data."
 }
 
 if ($PreviewPath) {

@@ -105,12 +105,14 @@ public sealed class SeanergyButton : Button {
 }
 
 public sealed class SeanergyOfferPlate : Control {
-    public string Rarity,Pick,Sample;
+    public const int RankRowHeight = 24;
+    public string Rarity,Pick,Sample,RankChampion,Rank;
     public SeanergyOfferPlate(){DoubleBuffered=true;TabStop=false;AccessibleRole=AccessibleRole.StaticText;}
     protected override void WndProc(ref Message m){if(m.Msg==0x84){m.Result=new IntPtr(-1);return;}base.WndProc(ref m);}
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;int w=Width,h=Height;g.Clear(Color.FromArgb(18,31,42));
-        int header=h/2,cut=w/2;
+        int rankHeight=String.IsNullOrEmpty(RankChampion)?0:RankRowHeight;
+        int header=(h-rankHeight)/2,cut=w/2;
         string name=String.IsNullOrEmpty(Text)?"인식 못 함":Text;
         int left=12;
         if(name=="인식 못 함"){using(var pen=new Pen(SeanergyInk.Muted)){pen.DashStyle=DashStyle.Dash;g.DrawRectangle(pen,9,header/2-5,10,10);} left=25;}
@@ -123,14 +125,22 @@ public sealed class SeanergyOfferPlate : Control {
             SeanergyInk.Text(g,Rarity,new Rectangle(w-rarity-5,1,rarity,header-1),12,SeanergyInk.Gold,true,true);
         }
         using(var pen=new Pen(Color.FromArgb(54,73,85)))g.DrawLine(pen,9,header,w-9,header);
+        if(!String.IsNullOrEmpty(Rank)){
+            int rankWidth=Rank=="집계 없음"?56:49;
+            string scope=w<196?RankChampion:RankChampion+" · 등급 내 순위";
+            SeanergyInk.Text(g,scope,new Rectangle(9,header,w-rankWidth-19,rankHeight),12,SeanergyInk.Muted,false);
+            SeanergyInk.Text(g,Rank,new Rectangle(w-rankWidth-9,header,rankWidth,rankHeight),Rank=="집계 없음"?11:16,SeanergyInk.Ink,true,true);
+        }
+        int statsTop=header+rankHeight;
         if(w<276){
-            SeanergyInk.Text(g,"전체 픽률 "+Pick,new Rectangle(8,header,w-16,(h-header)/2),13,SeanergyInk.Ink,true);
-            SeanergyInk.Text(g,"표본 "+Sample,new Rectangle(8,header+(h-header)/2,w-16,(h-header)/2),12,SeanergyInk.Muted,false);
+            int half=(h-statsTop)/2;
+            SeanergyInk.Text(g,"전체 픽률 "+Pick,new Rectangle(8,statsTop,w-16,half),13,SeanergyInk.Ink,true);
+            SeanergyInk.Text(g,"표본 "+Sample,new Rectangle(8,statsTop+half,w-16,half),12,SeanergyInk.Muted,false);
         }else{
-            SeanergyInk.Text(g,"전체 픽률",new Rectangle(10,header,62,h-header),13,SeanergyInk.Muted,false);
-            SeanergyInk.Text(g,Pick,new Rectangle(71,header,cut-77,h-header),16,SeanergyInk.Ink,true,true);
-            SeanergyInk.Text(g,"표본",new Rectangle(cut+5,header,32,h-header),13,SeanergyInk.Muted,false);
-            SeanergyInk.Text(g,Sample,new Rectangle(cut+37,header,w-cut-47,h-header),15,SeanergyInk.Ink,true,true);
+            SeanergyInk.Text(g,"전체 픽률",new Rectangle(10,statsTop,62,h-statsTop),13,SeanergyInk.Muted,false);
+            SeanergyInk.Text(g,Pick,new Rectangle(71,statsTop,cut-77,h-statsTop),16,SeanergyInk.Ink,true,true);
+            SeanergyInk.Text(g,"표본",new Rectangle(cut+5,statsTop,32,h-statsTop),13,SeanergyInk.Muted,false);
+            SeanergyInk.Text(g,Sample,new Rectangle(cut+37,statsTop,w-cut-47,h-statsTop),15,SeanergyInk.Ink,true,true);
         }
     }
 }
