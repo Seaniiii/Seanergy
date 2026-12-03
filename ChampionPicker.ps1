@@ -27,10 +27,11 @@ $benchState.TextAlign = 'MiddleRight'
 $pickerPanel.Controls.Add($benchState)
 $teamTitle = New-Label '우리 팀' 32 0 200 32 15 '#F4F7F7' -Bold
 $spellPanel = [Windows.Forms.Panel]::new()
-$spellPanel.SetBounds((32+$halfWidth+28),51,$halfWidth,146)
+$spellPanel.SetBounds((32+$halfWidth+28),51,$halfWidth,74)
 $spellPanel.Visible = $false
 $spellTitle = New-Label '소환사 주문' 0 1 175 32 15 '#F4F7F7' -Bold
-$spellPanel.Controls.Add($spellTitle)
+$spellStatus = New-Label '주문 목록 확인 중' 0 36 $halfWidth 38 9 '#BBD0DC'
+$spellPanel.Controls.AddRange([Windows.Forms.Control[]]@($spellTitle,$spellStatus))
 $spellsPerLine = [Math]::Max(4,[Math]::Min(8,[int][Math]::Floor(($halfWidth-28)/58)))
 $spellRows = @(for ($slot = 1; $slot -le 2; $slot++) {
      $top = 39 + 55 * ($slot - 1)
@@ -41,6 +42,7 @@ $spellRows = @(for ($slot = 1; $slot -le 2; $slot++) {
     $choices.SetBounds(28,$top,($halfWidth-28),52)
     $choices.WrapContents = $true
     $choices.AccessibleName = "$key 소환사 주문"
+    $caption.Visible = $choices.Visible = $false
     $spellPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$choices))
     @{ Slot=$slot; Key=$key; Caption=$caption; Choices=$choices }
 })
@@ -167,9 +169,11 @@ function Set-ChampionPickerSpellRows($Options) {
     $lines = [Math]::Max(1,[Math]::Ceiling($spells.Count / [double]$spellsPerLine))
     $gap = [Math]::Max(3,[int][Math]::Floor($spellTitle.Height / 7))
     $top = $spellTitle.Bottom + $gap
+    $spellStatus.Visible = !$spells.Count
 
     foreach ($row in $spellRows) {
         $choices = $row.Choices
+        $row.Caption.Visible = $choices.Visible = [bool]$spells.Count
         $choices.SuspendLayout()
         try {
             foreach ($old in @($choices.Controls)) {
@@ -197,6 +201,7 @@ function Set-ChampionPickerSpellRows($Options) {
         $top += $choices.Height + $gap
     }
     foreach ($image in $oldImages.Values) { $image.Dispose() }
+    if (!$spells.Count) { $top = $spellStatus.Bottom }
     if ($spellPanel.Height -ne $top) {
         $spellPanel.Height = $top
         $state.Signature = ''
@@ -214,6 +219,7 @@ function Update-ChampionPickerSpells([DateTime]$Now) {
         $state.SpellKey = $key
         $state.SpellTask = $null
         $state.NextSpellRead = [DateTime]::MinValue
+        $spellStatus.Text = '주문 목록 확인 중'
         Set-ChampionPickerSpellRows @()
     }
     if (!$key) { return }
@@ -223,6 +229,7 @@ function Update-ChampionPickerSpells([DateTime]$Now) {
         catch { $options = @() }
         $state.SpellTask = $null
         if ($options) { Set-ChampionPickerSpellRows $options }
+        else { $spellStatus.Text = '주문 목록은 롤에서 확인해 주세요.' }
     }
     if (!$state.SpellTask -and !$state.SpellOptions.Count -and $Now -ge $state.NextSpellRead -and $riotProfile.Cancellation) {
         $state.SpellTask = $liveChampion.Client.ReadSummonerSpellsAsync($snapshot,$riotProfile.Cancellation.Token)

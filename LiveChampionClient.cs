@@ -470,19 +470,8 @@ public sealed class LiveChampionClient : IDisposable
             using (var lobby = OpenLobbyClient(cancellation, out processId))
             {
                 if (lobby == null || processId != expected.ProcessId) return new SummonerSpellOption[0];
-                string flowJson = await FetchOptionalAsync(lobby, GameflowSessionPath, cancellation).ConfigureAwait(false);
-                if (flowJson == null) return new SummonerSpellOption[0];
-
-                var serializer = new JavaScriptSerializer();
-                var flow = serializer.DeserializeObject(flowJson) as IDictionary<string, object>;
-                var game = ObjectField(flow, "gameData");
-                var queue = ObjectField(game, "queue");
-                if (flow == null || Field(flow, "phase") != "ChampSelect" || queue == null)
-                    return new SummonerSpellOption[0];
-                var gameId = Number(game, "gameId");
-                if (gameId > 0 && gameId != expected.GameId) return new SummonerSpellOption[0];
-
-                string mode = Field(queue, "gameMode");
+                string mode = await ReadSummonerSpellModeAsync(lobby, expected.GameId, cancellation).ConfigureAwait(false);
+                if (String.IsNullOrWhiteSpace(mode)) return new SummonerSpellOption[0];
                 string json = await FetchOptionalAsync(lobby, SpellCatalogPath, cancellation).ConfigureAwait(false);
                 var spells = ParseSummonerSpells(json, mode);
                 await Task.WhenAll(spells.Select(spell => LoadSummonerSpellIconAsync(lobby, processId, spell, cancellation)))
@@ -490,6 +479,30 @@ public sealed class LiveChampionClient : IDisposable
                 return spells;
             }
         }, cancellation);
+    }
+
+    internal static async Task<string> ReadSummonerSpellModeAsync(HttpClient lobby, long expectedGameId,
+        CancellationToken cancellation)
+    {
+        if (expectedGameId <= 0 || await ReadGameflowPhaseAsync(lobby, cancellation).ConfigureAwait(false) != "ChampSelect")
+            return null;
+
+        var serializer = new JavaScriptSerializer();
+        string selectionJson = await FetchOptionalAsync(lobby, ChampSelectPath, cancellation).ConfigureAwait(false);
+        var selection = selectionJson == null ? null : serializer.DeserializeObject(selectionJson) as IDictionary<string, object>;
+        if (selection == null || Number(selection, "gameId") != expectedGameId) return null;
+
+        // The gameflow session can lag behind champion select. Use it for queue metadata only.
+        string flowJson = await FetchOptionalAsync(lobby, GameflowSessionPath, cancellation).ConfigureAwait(false);
+        var flow = flowJson == null ? null : serializer.DeserializeObject(flowJson) as IDictionary<string, object>;
+        var queue = ObjectField(ObjectField(flow, "gameData"), "queue");
+        string mode = queue == null ? null : Field(queue, "gameMode");
+        if (!String.IsNullOrWhiteSpace(mode)) return mode;
+
+        string lobbyJson = await FetchOptionalAsync(lobby, LobbyPath, cancellation).ConfigureAwait(false);
+        var activity = lobbyJson == null ? null : serializer.DeserializeObject(lobbyJson) as IDictionary<string, object>;
+        var configuration = ObjectField(activity, "gameConfig");
+        return configuration == null ? null : Field(configuration, "gameMode");
     }
 
     internal static SummonerSpellOption[] ParseSummonerSpells(string json, string mode)
