@@ -325,6 +325,11 @@ function Find-CardName([string[]]$Lines) {
         switch (Normalize-CardName $Lines[0]) {
             '권가' { return Get-CardNameForKey '퀸카' }
             'e러페포h卜' { return Get-CardNameForKey '트럼펫폭발' }
+            '피hi국' {
+                if ($Lines.Count -ge 2 -and (Normalize-CardName $Lines[1]) -eq '大그') {
+                    return Get-CardNameForKey '핏빛코발트'
+                }
+            }
         }
     }
     return ''
@@ -1533,7 +1538,9 @@ if ($StatsFixtureFolder) {
     if ((Find-CardName @('로켓 배송')) -ne '초장거리 저격' -or
         (Find-CardName @('퀘스트: 우르프의 챔피언')) -ne '우르프의 챔피언' -or
         (Find-CardName @('권가','저항')) -ne '퀸카' -or
-        (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발') {
+        (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발' -or
+        (Find-CardName @('피HI 국','^ 大 그-/','피하량')) -ne '핏빛 코발트' -or
+        (Find-CardName @('피HI 국','피하량'))) {
         throw 'Known alternate augment names did not resolve.'
     }
     $snapshot = Get-KitSnapshot '22'
