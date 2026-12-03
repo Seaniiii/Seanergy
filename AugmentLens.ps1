@@ -320,9 +320,12 @@ function Find-CardName([string[]]$Lines) {
             if ($match) { return $match }
         }
     }
-    # Thin strokes in the Korean card title are consistently read as 권가.
-    if ($Lines.Count -and (Normalize-CardName $Lines[0]) -eq '권가') {
-        return Get-CardNameForKey '퀸카'
+    # Use exact, observed title misreads only after checking the catalog.
+    if ($Lines.Count) {
+        switch (Normalize-CardName $Lines[0]) {
+            '권가' { return Get-CardNameForKey '퀸카' }
+            'e러페포h卜' { return Get-CardNameForKey '트럼펫폭발' }
+        }
     }
     return ''
 }
@@ -402,11 +405,12 @@ function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Siz
                 }
             }
             if (!$match -and !$matches.Count -and $Canvas.Height -le 1440) {
-                # OCR can split thin Hangul strokes if the title has too much vertical padding.
-                foreach ($view in @(@(.38, 2), @(.38, 4), @(.37, 2))) {
-                    $src.Y = [int][Math]::Round($Canvas.Height * $view[0]) - $Offset.Y
-                    $src.Height = [int][Math]::Round($Canvas.Height * (.445 - $view[0]))
-                    $match = Find-CardName @(Read-CardTitleRegion $Frame $src $view[1])
+                # A one-pixel shift at native scale can recover thin strokes above the tags.
+                foreach ($view in @(@(.38, .425, 1, 0), @(.38, .425, 1, 1),
+                    @(.38, .445, 2, 0), @(.38, .445, 4, 0), @(.37, .445, 2, 0))) {
+                    $src.Y = [int][Math]::Round($Canvas.Height * $view[0]) + $view[3] - $Offset.Y
+                    $src.Height = [int][Math]::Round($Canvas.Height * ($view[1] - $view[0])) - $view[3]
+                    $match = Find-CardName @(Read-CardTitleRegion $Frame $src $view[2])
                     if ($match) { break }
                 }
             }
@@ -1528,7 +1532,8 @@ if ($StatsFixtureFolder) {
     }
     if ((Find-CardName @('로켓 배송')) -ne '초장거리 저격' -or
         (Find-CardName @('퀘스트: 우르프의 챔피언')) -ne '우르프의 챔피언' -or
-        (Find-CardName @('권가','저항')) -ne '퀸카') {
+        (Find-CardName @('권가','저항')) -ne '퀸카' -or
+        (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발') {
         throw 'Known alternate augment names did not resolve.'
     }
     $snapshot = Get-KitSnapshot '22'
