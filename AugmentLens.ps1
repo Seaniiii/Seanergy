@@ -368,6 +368,18 @@ function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Siz
             if ($match) { break }
         }
         if (!$match -and !$Quick -and ($Canvas.Height -le 1440 -or $RetryKeys.Count)) {
+            if ($Canvas.Height -le 1440) {
+                # Reduce the side padding and lower card labels before scaling the title again.
+                $alternate = $src
+                $inset = [int][Math]::Round($alternate.Width * .024)
+                $alternate.Inflate(-$inset, 0)
+                $alternate.Height -= [int][Math]::Round($Canvas.Height * .01)
+                $match = Find-CardName @(Read-CardTitleRegion $Frame $alternate 2)
+                if ($match) {
+                    $match
+                    continue
+                }
+            }
             $src.Y += [int][Math]::Round($Canvas.Height * .035)
             $src.Height = [int][Math]::Round($Canvas.Height * .08)
             $retryScales = if ($Canvas.Height -le 1440) { @(3,4) } else { @(1,2) }
@@ -570,11 +582,24 @@ $acceptMatchButton.Font = New-Object Drawing.Font('Malgun Gothic', 14, [Drawing.
 $declineMatchButton = New-Button '거절' 642 65 $false
 $declineMatchButton.Top = 234
 $declineMatchButton.Height = 30
-foreach ($button in @($acceptMatchButton,$declineMatchButton)) {
+$startMatchButton = New-Button '매칭 시작' 453 254 $true
+$startMatchButton.Top = 226
+$startMatchButton.Height = 46
+$startMatchButton.Font = $acceptMatchButton.Font
+$stopMatchButton = New-Button '매칭 중지' 453 254 $false
+$stopMatchButton.Top = 226
+$stopMatchButton.Height = 46
+$stopMatchButton.Font = $acceptMatchButton.Font
+$launchLeagueButton = New-Button '롤 켜기' 453 254 $true
+$launchLeagueButton.Top = 226
+$launchLeagueButton.Height = 46
+$launchLeagueButton.Font = $acceptMatchButton.Font
+foreach ($button in @($acceptMatchButton,$declineMatchButton,$startMatchButton,$stopMatchButton,$launchLeagueButton)) {
     $button.Visible = $false
     $button.Enabled = $false
 }
-$homePanel.Controls.AddRange([Windows.Forms.Control[]]@($autoAcceptOption,$matchLabel,$acceptMatchButton,$declineMatchButton))
+$homePanel.Controls.AddRange([Windows.Forms.Control[]]@($autoAcceptOption,$matchLabel,$acceptMatchButton,
+    $declineMatchButton,$startMatchButton,$stopMatchButton,$launchLeagueButton))
 $statsGroup.Controls.Add((New-Label '챔피언 통계' 16 13 100 25 10 '#F0CE88' -Bold))
 $championInput = [Windows.Forms.TextBox]::new()
 $championInput.SetBounds(118,10,195,29)
@@ -609,8 +634,9 @@ $statsGroup.Controls.Add($kitSourceLabel)
 . (Join-Path $PSScriptRoot 'ChampionPicker.ps1')
 
 $liveStatsPanel = [Windows.Forms.Panel]::new()
-$liveStatsPanel.SetBounds(24,277,682,160)
+$liveStatsPanel.SetBounds(24,277,682,502)
 $liveStatsPanel.BackColor = Color '#152331'
+$liveStatsPanel.AutoScroll = $true
 $liveStatsPanel.Visible = $false
 $homePanel.Controls.Add($liveStatsPanel)
 $liveStatsTitle = New-Label '내 능력치' 16 11 230 28 12 '#F0CE88' -Bold
@@ -628,6 +654,10 @@ $liveStatFields = @(
     @{ Key='attackSpeed'; Label='공격 속도'; Format='N2' }
     @{ Key='armor'; Label='방어력'; Format='N0' }
     @{ Key='magicResist'; Label='마법 저항력'; Format='N0' }
+    @{ Key='omnivamp'; Label='모든 피해 흡혈'; Format='0.#%' }
+    @{ Key='magicPenetrationFlat'; Label='마법 관통력'; Format='0.#'; Ratio='magicPenetrationPercent'; Lethality='magicLethality' }
+    @{ Key='armorPenetrationFlat'; Label='방어구 관통력'; Format='0.#'; Ratio='armorPenetrationPercent'; Lethality='physicalLethality' }
+    @{ Key='tenacity'; Label='강인함'; Format="0.#'%'" }
 )
 for ($i = 0; $i -lt $liveStatFields.Count; $i++) {
     $field = $liveStatFields[$i]
@@ -638,16 +668,80 @@ for ($i = 0; $i -lt $liveStatFields.Count; $i++) {
     $liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$field.ValueLabel))
 }
 
+$liveTeams = [ordered]@{
+    ORDER=@{ Title='블루팀'; Tint='#83CFFF'; Left=16; Cards=@() }
+    CHAOS=@{ Title='퍼플팀'; Tint='#D4ABFF'; Left=344; Cards=@() }
+}
+foreach ($team in $liveTeams.Values) {
+    $team.Heading = New-Label $team.Title $team.Left 218 316 26 12 $team.Tint -Bold
+    $liveStatsPanel.Controls.Add($team.Heading)
+    for ($i = 0; $i -lt 5; $i++) {
+        $card = [Windows.Forms.Panel]::new()
+        $card.SetBounds($team.Left,(249 + 49 * $i),316,44)
+        $card.BackColor = Color '#1D2D3D'
+        $portrait = [Windows.Forms.PictureBox]::new()
+        $portrait.SetBounds(8,6,32,32)
+        $portrait.SizeMode = [Windows.Forms.PictureBoxSizeMode]::Zoom
+        $name = New-Label '—' 48 0 258 44 9 '#E7F2F6' -Bold
+        $name.TextAlign = [Drawing.ContentAlignment]::MiddleLeft
+        $name.AutoEllipsis = $true
+        $card.Controls.AddRange([Windows.Forms.Control[]]@($portrait,$name))
+        $liveStatsPanel.Controls.Add($card)
+        $team.Cards += @{ Panel=$card; Portrait=$portrait; Name=$name }
+    }
+}
+
 function Set-LiveStatsValues($Snapshot, [string]$Message) {
     $liveStatsStatus.Text = $Message
     foreach ($field in $liveStatFields) {
         $value = if ($Snapshot) { $Snapshot.GetValue($field.Key) }
+        if ($Snapshot -and $field.ContainsKey('Ratio') -and !$value) {
+            $lethality = $Snapshot.GetValue($field.Lethality)
+            if ($null -ne $lethality) { $value = $lethality }
+        }
         $caption = if ($null -eq $value) { '—' } else { $value.ToString($field.Format) }
         if ($field.Key -eq 'currentHealth' -and $null -ne $value) {
             $maxHealth = $Snapshot.GetValue('maxHealth')
             if ($null -ne $maxHealth) { $caption += ' / ' + $maxHealth.ToString('N0') }
         }
+        if ($Snapshot -and $field.ContainsKey('Ratio')) {
+            # The game reports the fraction of resistances that remains after penetration.
+            $remaining = $Snapshot.GetValue($field.Ratio)
+            if ($null -ne $remaining) { $caption += ' · ' + (1.0 - $remaining).ToString('0.#%') }
+        }
         if ($field.ValueLabel.Text -cne $caption) { $field.ValueLabel.Text = $caption }
+    }
+}
+
+function Set-LiveTeams($Players) {
+    $catalog = if ($Players) { Get-ChampionSelectCatalog }
+    $localPlayer = if ($Players) { $Players | Where-Object IsSelf | Select-Object -First 1 }
+    foreach ($side in $liveTeams.Keys) {
+        $row = $liveTeams[$side]
+        $enemy = $localPlayer -and $localPlayer.Team -ne $side
+        $row.Heading.Text = $row.Title + $(if ($localPlayer) { if ($enemy) { ' · 상대팀' } else { ' · 우리 팀' } })
+        $members = @($Players | Where-Object { $_ -and $_.Team -eq $side })
+        for ($i = 0; $i -lt $row.Cards.Count; $i++) {
+            $slot = $row.Cards[$i]
+            $member = if ($i -lt $members.Count) { $members[$i] }
+            $champion = if ($member -and $member.Champion) {
+                $id = $catalog.Names[(Normalize-Name $member.Champion)]
+                if ($id) { $catalog.Champions[$id] }
+            }
+            $name = if ($champion) { $champion.Name } elseif ($member -and $member.DisplayName) { $member.DisplayName } else { '—' }
+            $mine = $member -and $member.IsSelf
+            if ($mine) { $name += ' · 나' }
+            if ($slot.Name.Text -cne $name) {
+                $slot.Name.Text = $name
+                $tip = if ($member) { $name } else { '' }
+                $pickerTips.SetToolTip($slot.Portrait,$tip)
+                $pickerTips.SetToolTip($slot.Name,$tip)
+            }
+            $slot.Name.ForeColor = if ($mine) { Color $row.Tint } else { Color '#E7F2F6' }
+            $slot.Panel.BackColor = if ($mine) { Color '#263E50' } else { Color '#1D2D3D' }
+            $portrait = Get-ChampionPickerPortrait $champion 32
+            if ($slot.Portrait.Image -ne $portrait) { $slot.Portrait.Image = $portrait }
+        }
     }
 }
 
@@ -873,12 +967,27 @@ $matchmaking = @{
     Read=$null; ReadStarted=[DateTime]::MinValue; NextRead=[DateTime]::MinValue
     ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0
     Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
+    StartableLobby=$null; StoppableLobby=$null; Searching=$false
+    SearchRequest=$null; Stopping=$false; SearchBlockedUntil=[DateTime]::MinValue
+    ClientRunning=$true; LaunchBlockedUntil=[DateTime]::MinValue
 }
 
-function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons) {
+function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons, [bool]$ShowStart = $false,
+    [bool]$ShowLaunch = $false, [bool]$ShowStop = $false) {
     $matchLabel.Text = $Text
     $acceptMatchButton.Visible = $acceptMatchButton.Enabled = $ShowButtons
     $declineMatchButton.Visible = $declineMatchButton.Enabled = $ShowButtons
+    $startMatchButton.Visible = $startMatchButton.Enabled = $ShowStart
+    $launchLeagueButton.Visible = $launchLeagueButton.Enabled = $ShowLaunch
+    $stopMatchButton.Visible = $stopMatchButton.Enabled = $ShowStop
+}
+
+function Test-MatchmakingSearchActionAvailable([DateTime]$Now, [bool]$Stop) {
+    $lobby = if ($Stop) { $matchmaking.StoppableLobby } else { $matchmaking.StartableLobby }
+    $blocked = $matchmaking.Stopping -eq $Stop -and $Now -lt $matchmaking.SearchBlockedUntil
+    return $lobby -and !$matchmaking.SearchRequest -and !$matchmaking.Reply -and
+        $matchmaking.Searching -eq $Stop -and !$blocked -and
+        ($Now - $matchmaking.LastReady).TotalSeconds -lt 2.5
 }
 
 function Test-MatchmakingResponsePending([DateTime]$Now) {
@@ -901,9 +1010,50 @@ function Send-MatchmakingResponse([bool]$Accept, [switch]$Automatic) {
 
 $acceptMatchButton.Add_Click({ Send-MatchmakingResponse $true })
 $declineMatchButton.Add_Click({ Send-MatchmakingResponse $false })
+function Send-MatchmakingSearchAction([bool]$Stop) {
+    if (!(Test-MatchmakingSearchActionAvailable ([DateTime]::UtcNow) $Stop) -or [AugmentWindow]::GameWindowExists()) { return }
+    $lobby = if ($Stop) { $matchmaking.StoppableLobby } else { $matchmaking.StartableLobby }
+    $matchmaking.StartableLobby = $null
+    $matchmaking.StoppableLobby = $null
+    $matchmaking.Stopping = $Stop
+    $matchmaking.SearchBlockedUntil = [DateTime]::MinValue
+    $notice = if ($Stop) { '매칭 중지 중' } else { '매칭 시작 중' }
+    Set-MatchmakingPrompt $notice $false
+    $matchmaking.SearchRequest = if ($Stop) {
+        $liveChampion.Client.StopMatchmakingAsync($lobby,$riotProfile.Cancellation.Token)
+    } else { $liveChampion.Client.StartMatchmakingAsync($lobby,$riotProfile.Cancellation.Token) }
+}
+
+$startMatchButton.Add_Click({ Send-MatchmakingSearchAction $false })
+$stopMatchButton.Add_Click({ Send-MatchmakingSearchAction $true })
+$launchLeagueButton.Add_Click({
+    $now = [DateTime]::UtcNow
+    if ($matchmaking.ClientRunning -or $now -lt $matchmaking.LaunchBlockedUntil -or [AugmentWindow]::GameWindowExists()) { return }
+    try {
+        if ([LiveChampionClient]::StartLeague()) {
+            $matchmaking.LaunchBlockedUntil = $now.AddSeconds(8)
+            $matchmaking.Notice = '롤 실행 중'
+        } else { $matchmaking.Notice = '롤 설치 상태 확인' }
+    } catch { $matchmaking.Notice = '롤 실행 실패' }
+    $matchmaking.NoticeUntil = $now.AddSeconds(4)
+    $matchmaking.NextRead = $now
+    Set-MatchmakingPrompt $matchmaking.Notice $false
+})
 
 function Update-Matchmaking {
     $now = [DateTime]::UtcNow
+    if ($matchmaking.SearchRequest) {
+        if (!$matchmaking.SearchRequest.IsCompleted) { return }
+        try {
+            $sent = $matchmaking.SearchRequest.GetAwaiter().GetResult()
+            $matchmaking.Notice = if (!$sent) { '롤 로비 다시 확인' }
+                elseif ($matchmaking.Stopping) { '매칭 중지 요청 보냄' } else { '매칭 시작 요청 보냄' }
+            if ($sent) { $matchmaking.SearchBlockedUntil = $now.AddSeconds(3) }
+        } catch { $matchmaking.Notice = '롤에서 확인 필요' }
+        $matchmaking.SearchRequest = $null
+        $matchmaking.NoticeUntil = $now.AddSeconds(3)
+        $matchmaking.NextRead = $now
+    }
     if ($matchmaking.Reply) {
         if (!$matchmaking.Reply.IsCompleted) { return }
         try {
@@ -921,6 +1071,10 @@ function Update-Matchmaking {
         try {
             $activity = $matchmaking.Read.GetAwaiter().GetResult()
             $matchmaking.ProcessId = $activity.ReadyProcessId
+            $matchmaking.StartableLobby = $activity.StartableLobby
+            $matchmaking.StoppableLobby = $activity.StoppableLobby
+            $matchmaking.Searching = $activity.IsSearching
+            $matchmaking.ClientRunning = $activity.IsClientRunning
             Set-ChampionPickerSnapshot $activity.Selection $matchmaking.ReadStarted
             if ($matchmaking.ProcessId -ne $matchmaking.RespondedProcessId) {
                 $matchmaking.RespondedProcessId = 0
@@ -928,6 +1082,10 @@ function Update-Matchmaking {
             $matchmaking.LastReady = $matchmaking.ReadStarted
         } catch {
             $matchmaking.ProcessId = 0
+            $matchmaking.StartableLobby = $null
+            $matchmaking.StoppableLobby = $null
+            $matchmaking.Searching = $false
+            $matchmaking.ClientRunning = [LiveChampionClient]::IsLeagueClientRunning()
             Set-ChampionPickerSnapshot $null
         }
         $matchmaking.Read = $null
@@ -935,6 +1093,9 @@ function Update-Matchmaking {
 
     if ([AugmentWindow]::GameWindowExists()) {
         $matchmaking.ProcessId = 0
+        $matchmaking.StartableLobby = $null
+        $matchmaking.StoppableLobby = $null
+        $matchmaking.Searching = $false
         Set-ChampionPickerSnapshot $null
         Set-MatchmakingPrompt '' $false
         return
@@ -952,11 +1113,16 @@ function Update-Matchmaking {
     }
     $prompt = if ($pending) { '매칭 완료' }
         elseif ($now -lt $matchmaking.NoticeUntil) { $matchmaking.Notice }
+        elseif ($matchmaking.Searching) { '매칭 중' }
         else { '' }
-    Set-MatchmakingPrompt $prompt $pending
+    $showStart = !$pending -and (Test-MatchmakingSearchActionAvailable $now $false)
+    $showStop = !$pending -and (Test-MatchmakingSearchActionAvailable $now $true)
+    $showLaunch = !$pending -and !$matchmaking.ClientRunning -and $now -ge $matchmaking.LaunchBlockedUntil
+    Set-MatchmakingPrompt $prompt $pending $showStart $showLaunch $showStop
 }
 
-$liveStats = @{ GameProcess=0; Cancellation=$null; Task=$null; NextRead=[DateTime]::MinValue; BaseHeight=0 }
+$liveStats = @{ GameProcess=0; Cancellation=$null; Task=$null; NextRead=[DateTime]::MinValue; BaseHeight=0;
+    TeamsTask=$null; TeamsComplete=$false; PartialTeamsReads=0; NextTeamsRead=[DateTime]::MinValue }
 
 function Reset-LiveStats {
     if ($liveStats.Cancellation) {
@@ -965,6 +1131,10 @@ function Reset-LiveStats {
     }
     $liveStats.Cancellation = $null
     $liveStats.Task = $null
+    $liveStats.TeamsTask = $null
+    $liveStats.TeamsComplete = $false
+    $liveStats.PartialTeamsReads = 0
+    $liveStats.NextTeamsRead = [DateTime]::MinValue
     $liveStats.GameProcess = 0
     $liveStats.NextRead = [DateTime]::MinValue
     if ($liveStatsPanel.Visible) {
@@ -982,9 +1152,18 @@ function Update-LiveStats([uint32]$GameProcess) {
         $liveStats.Cancellation = [Threading.CancellationTokenSource]::new()
         $liveStats.BaseHeight = $form.ClientSize.Height
         Set-LiveStatsValues $null '능력치 연결 중'
+        Set-LiveTeams $null
+        $liveStatsPanel.AutoScrollPosition = [Drawing.Point]::Empty
+        $workingArea = [Windows.Forms.Screen]::FromControl($form).WorkingArea
+        $chrome = $form.Height - $form.ClientSize.Height
+        $naturalHeight = $liveTeams.CHAOS.Cards[-1].Panel.Bottom + [int]($statsGroup.Left / 2)
+        $availableHeight = $workingArea.Height - $chrome - $liveStatsPanel.Top - $statsGroup.Left
+        $liveStatsPanel.Height = [Math]::Max(80,[Math]::Min($naturalHeight,$availableHeight))
         $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,($liveStatsPanel.Bottom + $statsGroup.Left))
+        $form.Top = [Math]::Max($workingArea.Top,[Math]::Min($form.Top,($workingArea.Bottom - $form.Height)))
         $liveStatsPanel.Show()
     }
+    $snapshot = $null
     if ($liveStats.Task -and $liveStats.Task.IsCompleted) {
         try { $snapshot = $liveStats.Task.GetAwaiter().GetResult() }
         catch { $snapshot = $null }
@@ -993,6 +1172,22 @@ function Update-LiveStats([uint32]$GameProcess) {
         else { Set-LiveStatsValues $null '능력치 연결 대기 중' }
     }
     $now = [DateTime]::UtcNow
+    if ($liveStats.TeamsTask -and $liveStats.TeamsTask.IsCompleted) {
+        try { $players = $liveStats.TeamsTask.GetAwaiter().GetResult() }
+        catch { $players = $null }
+        $liveStats.TeamsTask = $null
+        if ($players) {
+            Set-LiveTeams $players
+            $liveStats.PartialTeamsReads++
+            $blue = @($players | Where-Object Team -eq 'ORDER').Count
+            $purple = @($players | Where-Object Team -eq 'CHAOS').Count
+            $liveStats.TeamsComplete = ($blue -ge 5 -and $purple -ge 5) -or $liveStats.PartialTeamsReads -ge 3
+        }
+    }
+    if ($snapshot -and !$liveStats.TeamsComplete -and !$liveStats.TeamsTask -and $now -ge $liveStats.NextTeamsRead) {
+        $liveStats.TeamsTask = $liveChampion.Client.ReadTeamsAsync($snapshot,$liveStats.Cancellation.Token)
+        $liveStats.NextTeamsRead = $now.AddSeconds(4)
+    }
     if (!$liveStats.Task -and $now -ge $liveStats.NextRead) {
         $liveStats.Task = $liveChampion.Client.ReadStatsAsync($liveStats.Cancellation.Token)
         $liveStats.NextRead = $now.AddSeconds(2)
@@ -1197,6 +1392,7 @@ $form.Add_FormClosed({
     $pickerTips.Dispose()
     if ($brandImage) { $brandImage.Dispose() }
     foreach ($portrait in $script:championPicker.Portraits.Values) { $portrait.Dispose() }
+    foreach ($image in $script:championPicker.SpellImages.Values) { $image.Dispose() }
     if ($riotProfile.Cancellation) {
         $riotProfile.Cancellation.Cancel()
         $riotProfile.Cancellation.Dispose()

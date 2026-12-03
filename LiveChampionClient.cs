@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -11,6 +12,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -38,6 +40,14 @@ public sealed class LivePlayerStats
         this.champion = champion;
     }
 
+    internal string ActiveName
+    {
+        get
+        {
+            return LiveChampionClient.PlayerRiotId(player) ?? LiveChampionClient.Field(player, "summonerName");
+        }
+    }
+
     public double? GetValue(string name)
     {
         var fields = name == "level" || name == "currentGold" ? player : champion;
@@ -47,6 +57,22 @@ public sealed class LivePlayerStats
             return null;
         double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
         return Double.IsNaN(number) || Double.IsInfinity(number) ? (double?)null : number;
+    }
+}
+
+public sealed class LiveMatchPlayer
+{
+    public string Team { get; private set; }
+    public string Champion { get; private set; }
+    public string DisplayName { get; private set; }
+    public bool IsSelf { get; private set; }
+
+    internal LiveMatchPlayer(string team, string champion, string displayName, bool isSelf)
+    {
+        Team = team;
+        Champion = champion;
+        DisplayName = displayName;
+        IsSelf = isSelf;
     }
 }
 
@@ -99,11 +125,14 @@ public sealed class ChampionSelectionSnapshot
     public ChampionTeamSlot[] Team { get; private set; }
     public bool HasAramPicker { get; private set; }
     public ChampionSelectCountdown Countdown { get; private set; }
+    public int Spell1Id { get; private set; }
+    public int Spell2Id { get; private set; }
+    public bool CanChooseSpells { get { return Spell1Id > 0 && Spell2Id > 0 && Spell1Id != Spell2Id; } }
     internal IDictionary<string, object> PickAction { get; private set; }
 
     internal ChampionSelectionSnapshot(int processId, long gameId, int current, int[] candidates,
         int[] bench, ChampionTeamSlot[] team, bool hasAramPicker, ChampionSelectCountdown countdown,
-        IDictionary<string, object> pickAction)
+        IDictionary<string, object> pickAction, int spell1Id = 0, int spell2Id = 0)
     {
         ProcessId = processId;
         GameId = gameId;
@@ -114,6 +143,39 @@ public sealed class ChampionSelectionSnapshot
         HasAramPicker = hasAramPicker;
         Countdown = countdown;
         PickAction = pickAction;
+        Spell1Id = spell1Id;
+        Spell2Id = spell2Id;
+    }
+}
+
+public sealed class SummonerSpellOption
+{
+    public int Id { get; private set; }
+    public string Name { get; private set; }
+    public byte[] IconPng { get; internal set; }
+    internal string IconPath { get; private set; }
+
+    internal SummonerSpellOption(int id, string name, string iconPath)
+    {
+        Id = id;
+        Name = name;
+        IconPath = iconPath;
+    }
+
+    public override string ToString() { return Name; }
+}
+
+public sealed class MatchmakingLobby
+{
+    internal int ProcessId { get; private set; }
+    internal string PartyId { get; private set; }
+    internal long QueueId { get; private set; }
+
+    internal MatchmakingLobby(int processId, string partyId, long queueId)
+    {
+        ProcessId = processId;
+        PartyId = partyId;
+        QueueId = queueId;
     }
 }
 
@@ -121,11 +183,21 @@ public sealed class LeagueLobbyActivity
 {
     public int ReadyProcessId { get; private set; }
     public ChampionSelectionSnapshot Selection { get; private set; }
+    public MatchmakingLobby StartableLobby { get; private set; }
+    public MatchmakingLobby StoppableLobby { get; private set; }
+    public bool IsSearching { get; private set; }
+    public bool IsClientRunning { get; private set; }
 
-    internal LeagueLobbyActivity(int readyProcessId, ChampionSelectionSnapshot selection)
+    internal LeagueLobbyActivity(int readyProcessId, ChampionSelectionSnapshot selection,
+        MatchmakingLobby startableLobby = null, MatchmakingLobby stoppableLobby = null,
+        bool isSearching = false, bool isClientRunning = true)
     {
         ReadyProcessId = readyProcessId;
         Selection = selection;
+        StartableLobby = startableLobby;
+        StoppableLobby = stoppableLobby;
+        IsSearching = isSearching;
+        IsClientRunning = isClientRunning;
     }
 }
 
@@ -133,9 +205,18 @@ public sealed class LiveChampionClient : IDisposable
 {
     private const string LoopbackUrl = "https://127.0.0.1:2999/liveclientdata/";
     private const string ChampionKeyPrefix = "game_character_displayname_";
+    private const string LobbyPath = "lol-lobby/v2/lobby";
+    private const string MatchmakingSearchPath = LobbyPath + "/matchmaking/search";
     private const string ReadyCheckPath = "lol-matchmaking/v1/ready-check";
     private const string ChampSelectPath = "lol-champ-select/v1/session";
+    private const string GameflowSessionPath = "lol-gameflow/v1/session";
+    private const string SpellCatalogPath = "lol-game-data/assets/v1/summoner-spells.json";
     private const string SubsetPath = "lol-lobby-team-builder/champ-select/v1/subset-champion-list";
+    private static readonly Regex SpellIconPath = new Regex(
+        @"\A/lol-game-data/assets/(?:[a-z0-9_-]+/)*[a-z0-9_.-]+\.png\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly byte[] PngSignature = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    private readonly ConcurrentDictionary<string, byte[]> spellIcons = new ConcurrentDictionary<string, byte[]>();
     private readonly X509Certificate2 riotRoot;
     private readonly HttpClient client;
 
@@ -199,6 +280,12 @@ public sealed class LiveChampionClient : IDisposable
         return ParseActivePlayerStats(json);
     }
 
+    public async Task<LiveMatchPlayer[]> ReadTeamsAsync(LivePlayerStats activePlayer, CancellationToken cancellation)
+    {
+        string json = await FetchAsync(client, "playerlist", cancellation).ConfigureAwait(false);
+        return ResolveMatchPlayers(json, activePlayer.ActiveName);
+    }
+
     public static LivePlayerStats ParseActivePlayerStats(string json)
     {
         var player = new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
@@ -231,12 +318,74 @@ public sealed class LiveChampionClient : IDisposable
             int processId;
             using (var lobby = OpenLobbyClient(cancellation, out processId))
             {
-                if (lobby == null) return new LeagueLobbyActivity(0, null);
+                if (lobby == null) return new LeagueLobbyActivity(0, null, isClientRunning: IsLeagueClientRunning());
                 string phase = await ReadGameflowPhaseAsync(lobby, cancellation).ConfigureAwait(false);
                 if (phase == "ChampSelect")
                     return new LeagueLobbyActivity(0, await ReadChampionSelectionAsync(lobby, processId, cancellation).ConfigureAwait(false));
+                if (phase == "Lobby")
+                    return new LeagueLobbyActivity(0, null, await ReadMatchmakingLobbyAsync(lobby, processId, true, cancellation).ConfigureAwait(false));
+                if (phase == "Matchmaking")
+                    return new LeagueLobbyActivity(0, null,
+                        stoppableLobby: await ReadMatchmakingLobbyAsync(lobby, processId, false, cancellation).ConfigureAwait(false),
+                        isSearching: true);
                 bool ready = phase == "ReadyCheck" && await IsReadyCheckPendingAsync(lobby, cancellation).ConfigureAwait(false);
                 return new LeagueLobbyActivity(ready ? processId : 0, null);
+            }
+        }, cancellation);
+    }
+
+    public static bool IsLeagueClientRunning()
+    {
+        var processes = Process.GetProcessesByName("LeagueClient");
+        try { return processes.Length > 0; }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    public static bool StartLeague()
+    {
+        if (IsLeagueClientRunning()) return false;
+        string launcher = FindLeagueLauncher(ReadLeagueInstallAssociations());
+        if (launcher == null) return false;
+        var start = new ProcessStartInfo(launcher, "--launch-product=league_of_legends --launch-patchline=live")
+        {
+            WorkingDirectory = Path.GetDirectoryName(launcher),
+            UseShellExecute = false
+        };
+        using (var process = Process.Start(start)) return process != null;
+    }
+
+    public Task<bool> StartMatchmakingAsync(MatchmakingLobby expected, CancellationToken cancellation)
+    {
+        return ChangeMatchmakingSearchAsync(expected, true, cancellation);
+    }
+
+    public Task<bool> StopMatchmakingAsync(MatchmakingLobby expected, CancellationToken cancellation)
+    {
+        return ChangeMatchmakingSearchAsync(expected, false, cancellation);
+    }
+
+    private Task<bool> ChangeMatchmakingSearchAsync(MatchmakingLobby expected, bool start, CancellationToken cancellation)
+    {
+        return Task.Run(async () =>
+        {
+            if (expected == null) return false;
+            int processId;
+            using (var lobby = OpenLobbyClient(cancellation, out processId))
+            {
+                if (lobby == null || processId != expected.ProcessId ||
+                    await ReadGameflowPhaseAsync(lobby, cancellation).ConfigureAwait(false) != (start ? "Lobby" : "Matchmaking"))
+                    return false;
+
+                var current = await ReadMatchmakingLobbyAsync(lobby, processId, start, cancellation).ConfigureAwait(false);
+                if (current == null || current.PartyId != expected.PartyId || current.QueueId != expected.QueueId)
+                    return false;
+
+                using (var request = new HttpRequestMessage(start ? HttpMethod.Post : HttpMethod.Delete, MatchmakingSearchPath))
+                using (var response = await lobby.SendAsync(request, cancellation).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                    return true;
+                }
             }
         }, cancellation);
     }
@@ -312,6 +461,127 @@ public sealed class LiveChampionClient : IDisposable
         }, cancellation);
     }
 
+    public Task<SummonerSpellOption[]> ReadSummonerSpellsAsync(ChampionSelectionSnapshot expected,
+        CancellationToken cancellation)
+    {
+        return Task.Run(async () =>
+        {
+            int processId;
+            using (var lobby = OpenLobbyClient(cancellation, out processId))
+            {
+                if (lobby == null || processId != expected.ProcessId) return new SummonerSpellOption[0];
+                string flowJson = await FetchOptionalAsync(lobby, GameflowSessionPath, cancellation).ConfigureAwait(false);
+                if (flowJson == null) return new SummonerSpellOption[0];
+
+                var serializer = new JavaScriptSerializer();
+                var flow = serializer.DeserializeObject(flowJson) as IDictionary<string, object>;
+                var game = ObjectField(flow, "gameData");
+                var queue = ObjectField(game, "queue");
+                if (flow == null || Field(flow, "phase") != "ChampSelect" || queue == null)
+                    return new SummonerSpellOption[0];
+                var gameId = Number(game, "gameId");
+                if (gameId > 0 && gameId != expected.GameId) return new SummonerSpellOption[0];
+
+                string mode = Field(queue, "gameMode");
+                string json = await FetchOptionalAsync(lobby, SpellCatalogPath, cancellation).ConfigureAwait(false);
+                var spells = ParseSummonerSpells(json, mode);
+                await Task.WhenAll(spells.Select(spell => LoadSummonerSpellIconAsync(lobby, processId, spell, cancellation)))
+                    .ConfigureAwait(false);
+                return spells;
+            }
+        }, cancellation);
+    }
+
+    internal static SummonerSpellOption[] ParseSummonerSpells(string json, string mode)
+    {
+        if (json == null || String.IsNullOrWhiteSpace(mode)) return new SummonerSpellOption[0];
+        var spells = new JavaScriptSerializer().DeserializeObject(json) as object[];
+        if (spells == null) return new SummonerSpellOption[0];
+        return spells.OfType<IDictionary<string, object>>()
+            .Where(spell => Items(spell, "gameModes").OfType<string>().Contains(mode, StringComparer.OrdinalIgnoreCase))
+            .Where(spell => Number(spell, "id") > 0 && !String.IsNullOrWhiteSpace(Field(spell, "name")))
+            .Select(spell => new SummonerSpellOption((int)Number(spell, "id"), Field(spell, "name"), Field(spell, "iconPath")))
+            .OrderBy(spell => spell.Name, StringComparer.Create(CultureInfo.GetCultureInfo("ko-KR"), false))
+            .ToArray();
+    }
+
+    private async Task LoadSummonerSpellIconAsync(HttpClient lobby, int processId, SummonerSpellOption spell,
+        CancellationToken cancellation)
+    {
+        if (String.IsNullOrWhiteSpace(spell.IconPath) || !SpellIconPath.IsMatch(spell.IconPath)) return;
+        string key = processId.ToString(CultureInfo.InvariantCulture) + ":" + spell.IconPath;
+        byte[] png;
+        if (spellIcons.TryGetValue(key, out png))
+        {
+            spell.IconPng = png;
+            return;
+        }
+
+        try
+        {
+            using (var response = await lobby.GetAsync(spell.IconPath, cancellation).ConfigureAwait(false))
+            {
+                if (!response.IsSuccessStatusCode) return;
+                png = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (!png.Take(PngSignature.Length).SequenceEqual(PngSignature)) return;
+                spell.IconPng = spellIcons.GetOrAdd(key, png);
+            }
+        }
+        catch (HttpRequestException) { }
+        catch (TaskCanceledException) { cancellation.ThrowIfCancellationRequested(); }
+    }
+
+    public Task<bool> ChooseSummonerSpellAsync(ChampionSelectionSnapshot expected, int slot, int spellId,
+        CancellationToken cancellation)
+    {
+        return Task.Run(async () =>
+        {
+            if (expected == null || !expected.CanChooseSpells || expected.GameId <= 0 || (slot != 1 && slot != 2) || spellId <= 0)
+                return false;
+            int processId;
+            using (var lobby = OpenLobbyClient(cancellation, out processId))
+            {
+                if (lobby == null || processId != expected.ProcessId ||
+                    await ReadGameflowPhaseAsync(lobby, cancellation).ConfigureAwait(false) != "ChampSelect")
+                    return false;
+
+                var current = await ReadChampionSelectionAsync(lobby, processId, cancellation).ConfigureAwait(false);
+                if (current == null || current.GameId != expected.GameId || !current.CanChooseSpells) return false;
+                string body = BuildSummonerSpellChange(current, slot, spellId);
+                if (body == null) return true;
+
+                using (var request = new HttpRequestMessage(new HttpMethod("PATCH"), ChampSelectPath + "/my-selection"))
+                {
+                    request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                    using (var response = await lobby.SendAsync(request, cancellation).ConfigureAwait(false))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        return true;
+                    }
+                }
+            }
+        }, cancellation);
+    }
+
+    internal static string BuildSummonerSpellChange(ChampionSelectionSnapshot current, int slot, int spellId)
+    {
+        int first = current.Spell1Id;
+        int second = current.Spell2Id;
+        if (slot == 1)
+        {
+            if (spellId == first) return null;
+            if (spellId == second) second = first;
+            first = spellId;
+        }
+        else
+        {
+            if (spellId == second) return null;
+            if (spellId == first) first = second;
+            second = spellId;
+        }
+        return new JavaScriptSerializer().Serialize(new { spell1Id = first, spell2Id = second });
+    }
+
     public Task<bool> RequestChampionTradeAsync(ChampionSelectionSnapshot expected, ChampionTeamSlot target,
         CancellationToken cancellation)
     {
@@ -347,6 +617,30 @@ public sealed class LiveChampionClient : IDisposable
     {
         string json = await FetchAsync(lobby, "lol-gameflow/v1/gameflow-phase", cancellation).ConfigureAwait(false);
         return new JavaScriptSerializer().DeserializeObject(json) as string;
+    }
+
+    private static async Task<MatchmakingLobby> ReadMatchmakingLobbyAsync(HttpClient lobby, int processId, bool requireStartable,
+        CancellationToken cancellation)
+    {
+        string json = await FetchOptionalAsync(lobby, LobbyPath, cancellation).ConfigureAwait(false);
+        return ParseMatchmakingLobby(json, processId, requireStartable);
+    }
+
+    internal static MatchmakingLobby ParseMatchmakingLobby(string json, int processId, bool requireStartable)
+    {
+        if (json == null) return null;
+        var fields = new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
+        if (fields == null || (requireStartable && !IsTrue(fields, "canStartActivity"))) return null;
+
+        object value;
+        var member = fields.TryGetValue("localMember", out value) ? value as IDictionary<string, object> : null;
+        var game = fields.TryGetValue("gameConfig", out value) ? value as IDictionary<string, object> : null;
+        if (member == null || !IsTrue(member, "isLeader") || game == null || IsTrue(game, "isCustom"))
+            return null;
+
+        string partyId = Field(fields, "partyId");
+        long queueId = Number(game, "queueId");
+        return String.IsNullOrWhiteSpace(partyId) || queueId <= 0 ? null : new MatchmakingLobby(processId, partyId, queueId);
     }
 
     private static async Task<ChampionSelectionSnapshot> ReadChampionSelectionAsync(HttpClient lobby, int processId,
@@ -400,9 +694,17 @@ public sealed class LiveChampionClient : IDisposable
                 Number(entry, "cellId") == playerCell && Number(entry, "id") >= 0 && Field(entry, "state") == "AVAILABLE") : null;
             return new ChampionTeamSlot(playerCell, championId, playerCell == cell, trade == null ? -1 : Number(trade, "id"));
         }).OrderBy(slot => slot.CellId).ToArray();
+        var timer = ObjectField(session, "timer");
+        bool canChooseSpells = timer != null && IsPickingPhase(Field(timer, "phase"));
         return new ChampionSelectionSnapshot(processId, Number(session, "gameId"), currentChampionId,
             candidates, bench, slots, benchEnabled || candidates.Length > 0,
-            ReadChampSelectCountdown(session, capturedAt, receivedAtUtcMs), pick);
+            ReadChampSelectCountdown(session, capturedAt, receivedAtUtcMs), pick,
+            canChooseSpells ? (int)Number(me, "spell1Id") : 0, canChooseSpells ? (int)Number(me, "spell2Id") : 0);
+    }
+
+    private static bool IsPickingPhase(string phase)
+    {
+        return phase == "BAN_PICK" || phase == "PLANNING" || phase == "FINALIZATION";
     }
 
     private static ChampionSelectCountdown ReadChampSelectCountdown(IDictionary<string, object> session,
@@ -412,7 +714,7 @@ public sealed class LiveChampionClient : IDisposable
         var timer = session.TryGetValue("timer", out value) ? value as IDictionary<string, object> : null;
         if (timer == null || IsTrue(timer, "isInfinite")) return null;
         string phase = Field(timer, "phase");
-        if (phase != "BAN_PICK" && phase != "PLANNING" && phase != "FINALIZATION") return null;
+        if (!IsPickingPhase(phase)) return null;
         if (!timer.TryGetValue("adjustedTimeLeftInPhase", out value) && !timer.TryGetValue("timeLeftInPhase", out value))
             return null;
 
@@ -521,21 +823,40 @@ public sealed class LiveChampionClient : IDisposable
 
     private static IEnumerable<string> GetLeagueInstallFolders()
     {
-        var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "Riot Games", "RiotClientInstalls.json");
-        if (!File.Exists(config)) yield break;
-
-        var installs = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(config)) as IDictionary<string, object>;
-        object associatedClients;
-        if (installs == null || !installs.TryGetValue("associated_client", out associatedClients)) yield break;
-        var associations = associatedClients as IDictionary<string, object>;
+        var associations = ReadLeagueInstallAssociations();
         if (associations == null) yield break;
-
         foreach (string path in associations.Keys)
         {
-            if (Path.IsPathRooted(path) && File.Exists(Path.Combine(path, "LeagueClient.exe")))
-                yield return path;
+            if (IsLeagueInstallFolder(path)) yield return path;
         }
+    }
+
+    private static bool IsLeagueInstallFolder(string path)
+    {
+        return Path.IsPathRooted(path) && File.Exists(Path.Combine(path, "LeagueClient.exe"));
+    }
+
+    private static IDictionary<string, object> ReadLeagueInstallAssociations()
+    {
+        var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Riot Games", "RiotClientInstalls.json");
+        if (!File.Exists(config)) return null;
+
+        var installs = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(config)) as IDictionary<string, object>;
+        return ObjectField(installs, "associated_client");
+    }
+
+    internal static string FindLeagueLauncher(IDictionary<string, object> associations)
+    {
+        if (associations == null) return null;
+        foreach (var association in associations)
+        {
+            var path = association.Value as string;
+            if (IsLeagueInstallFolder(association.Key) && Path.IsPathRooted(path) &&
+                String.Equals(Path.GetFileName(path), "RiotClientServices.exe", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(path)) return path;
+        }
+        return null;
     }
 
     private static async Task<string> FetchAsync(HttpClient connection, string resource, CancellationToken cancellation)
@@ -571,28 +892,56 @@ public sealed class LiveChampionClient : IDisposable
         foreach (object player in players)
         {
             var fields = player as IDictionary<string, object>;
-            if (fields == null) continue;
-            string playerRiotId = Field(fields, "riotId");
-            if (String.IsNullOrWhiteSpace(playerRiotId))
-                playerRiotId = FormatRiotId(Field(fields, "riotIdGameName"), Field(fields, "riotIdTagLine"));
-            if (!String.Equals(activeName, playerRiotId, StringComparison.OrdinalIgnoreCase) &&
-                !String.Equals(activeName, Field(fields, "summonerName"), StringComparison.OrdinalIgnoreCase))
-                continue;
+            if (fields == null || !IsActivePlayer(fields, activeName)) continue;
             if (match != null) return null;
             match = fields;
-            riotId = playerRiotId;
+            riotId = PlayerRiotId(fields);
         }
         if (match == null) return null;
 
         if (String.IsNullOrWhiteSpace(riotId) && activeName.IndexOf('#') > 0)
             riotId = activeName;
 
-        string champion = Field(match, "championName");
-        string rawName = Field(match, "rawChampionName");
+        return new LivePlayer(ChampionKey(match), riotId);
+    }
+
+    public static LiveMatchPlayer[] ResolveMatchPlayers(string playersJson, string activeName)
+    {
+        var players = new JavaScriptSerializer().DeserializeObject(playersJson) as object[];
+        if (players == null) return new LiveMatchPlayer[0];
+
+        var rows = new List<LiveMatchPlayer>();
+        foreach (var fields in players.OfType<IDictionary<string, object>>())
+        {
+            string team = Field(fields, "team");
+            if (team != "ORDER" && team != "CHAOS") continue;
+            rows.Add(new LiveMatchPlayer(team, ChampionKey(fields), Field(fields, "championName"),
+                IsActivePlayer(fields, activeName)));
+        }
+        return rows.ToArray();
+    }
+
+    private static string ChampionKey(IDictionary<string, object> fields)
+    {
+        string rawName = Field(fields, "rawChampionName");
         if (rawName != null && rawName.StartsWith(ChampionKeyPrefix, StringComparison.OrdinalIgnoreCase) &&
             rawName.Length > ChampionKeyPrefix.Length)
-            champion = rawName.Substring(ChampionKeyPrefix.Length);
-        return new LivePlayer(champion, riotId);
+            return rawName.Substring(ChampionKeyPrefix.Length);
+        return Field(fields, "championName");
+    }
+
+    private static bool IsActivePlayer(IDictionary<string, object> fields, string activeName)
+    {
+        return !String.IsNullOrWhiteSpace(activeName) &&
+            (String.Equals(activeName, PlayerRiotId(fields), StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(activeName, Field(fields, "summonerName"), StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static string PlayerRiotId(IDictionary<string, object> fields)
+    {
+        string id = Field(fields, "riotId");
+        return String.IsNullOrWhiteSpace(id) ? FormatRiotId(Field(fields, "riotIdGameName"),
+            Field(fields, "riotIdTagLine")) : id;
     }
 
     private static string FormatRiotId(string name, string tag)
@@ -600,10 +949,16 @@ public sealed class LiveChampionClient : IDisposable
         return String.IsNullOrWhiteSpace(name) || String.IsNullOrWhiteSpace(tag) ? null : name + "#" + tag;
     }
 
-    private static string Field(IDictionary<string, object> fields, string name)
+    internal static string Field(IDictionary<string, object> fields, string name)
     {
         object value;
         return fields.TryGetValue(name, out value) ? value as string : null;
+    }
+
+    private static IDictionary<string, object> ObjectField(IDictionary<string, object> fields, string name)
+    {
+        object value;
+        return fields != null && fields.TryGetValue(name, out value) ? value as IDictionary<string, object> : null;
     }
 
     public void Dispose()

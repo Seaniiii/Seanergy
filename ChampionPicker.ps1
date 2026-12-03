@@ -1,6 +1,7 @@
 ﻿$script:championPicker = @{
     Snapshot=$null; Signature=''; GameId=0; LastRead=[DateTime]::MinValue
-    Task=$null; Trading=$null; NoticeUntil=[DateTime]::MinValue
+    Task=$null; Trading=$null; ChangingSpell=$false; NoticeUntil=[DateTime]::MinValue
+    SpellKey=''; SpellTask=$null; SpellOptions=@{}; SpellImages=@{}; NextSpellRead=[DateTime]::MinValue
     BaseHeight=$form.ClientSize.Height; Portraits=@{}
 }
 
@@ -18,6 +19,25 @@ $pickerCountdown = New-Label '' 426 13 234 37 13 '#F0CE88' -Bold
 $pickerCountdown.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 $benchTitle = New-Label '대기석' 16 0 200 28 12 '#F0CE88' -Bold
 $teamTitle = New-Label '우리 팀' 16 0 200 28 12 '#F0CE88' -Bold
+$spellPanel = [Windows.Forms.Panel]::new()
+$spellPanel.SetBounds(16,51,644,171)
+$spellPanel.BackColor = Color '#1D2E3E'
+$spellPanel.Visible = $false
+$spellTitle = New-Label '소환사 주문' 9 1 150 26 10 '#F0CE88' -Bold
+$spellPanel.Controls.Add($spellTitle)
+$spellsPerLine = 8
+$spellRows = @(for ($slot = 1; $slot -le 2; $slot++) {
+    $top = 31 + 69 * ($slot - 1)
+    $key = if ($slot -eq 1) { 'D' } else { 'F' }
+    $caption = New-Label $key 9 $top 24 66 10 '#BBD0DC' -Bold
+    $caption.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
+    $choices = [Windows.Forms.FlowLayoutPanel]::new()
+    $choices.SetBounds(38,$top,596,69)
+    $choices.WrapContents = $true
+    $choices.AccessibleName = "$key 소환사 주문"
+    $spellPanel.Controls.AddRange([Windows.Forms.Control[]]@($caption,$choices))
+    @{ Slot=$slot; Key=$key; Caption=$caption; Choices=$choices }
+})
 $candidateCards = [Windows.Forms.FlowLayoutPanel]::new()
 $benchCards = [Windows.Forms.FlowLayoutPanel]::new()
 $teamCards = [Windows.Forms.FlowLayoutPanel]::new()
@@ -29,7 +49,7 @@ foreach ($row in @($candidateCards,$benchCards,$teamCards)) {
 }
 $benchCards.WrapContents = $true
 $pickerPanel.Controls.AddRange([Windows.Forms.Control[]]@(
-    $pickerTitle,$pickerNotice,$pickerCountdown,$benchTitle,$candidateCards,$benchCards,$teamTitle,$teamCards
+    $pickerTitle,$pickerNotice,$pickerCountdown,$spellPanel,$benchTitle,$candidateCards,$benchCards,$teamTitle,$teamCards
 ))
 $pickerTips = [Windows.Forms.ToolTip]::new()
 
@@ -71,6 +91,9 @@ function Set-ChampionPickerEnabled {
     foreach ($button in $teamCards.Controls | Where-Object { $_ -is [Windows.Forms.Button] }) {
         $button.Enabled = $open -and !(Test-ChampionTradeRecentlySubmitted $button.Tag)
     }
+    foreach ($row in $spellRows) {
+        $row.Choices.Enabled = $open -and $snapshot.CanChooseSpells
+    }
 }
 
 function Submit-ChampionPicker($Choice) {
@@ -96,6 +119,124 @@ function Submit-ChampionTrade($Choice) {
     $state.Task = $liveChampion.Client.RequestChampionTradeAsync(
         $Choice.Snapshot,$Choice.Slot,$riotProfile.Cancellation.Token)
     Set-ChampionPickerEnabled
+}
+
+function Submit-ChampionPickerSpell($Choice) {
+    if (!(Test-ChampionPickerActionReady)) { return }
+    $state = $script:championPicker
+    $snapshot = $state.Snapshot
+    if (!$snapshot.CanChooseSpells) { return }
+    $selected = if ($Choice.Slot -eq 1) { $snapshot.Spell1Id } else { $snapshot.Spell2Id }
+    if ($Choice.Id -eq $selected) { return }
+
+    $state.ChangingSpell = $true
+    $state.Trading = $null
+    $pickerNotice.Text = '주문 변경 중'
+    $state.Task = $liveChampion.Client.ChooseSummonerSpellAsync(
+        $snapshot,$Choice.Slot,$Choice.Id,$riotProfile.Cancellation.Token)
+    Set-ChampionPickerEnabled
+}
+
+function Set-ChampionPickerSpellRows($Options) {
+    $state = $script:championPicker
+    $state.SpellOptions = @{}
+    $oldImages = $state.SpellImages
+    $state.SpellImages = @{}
+    $iconSize = [int][Math]::Round($spellRows[0].Caption.Height * .49)
+    $spells = @(foreach ($option in $Options) {
+        if (!$option -or $state.SpellOptions.ContainsKey($option.Id)) { continue }
+        $state.SpellOptions[$option.Id] = $option
+        if ($option.IconPng) {
+            $stream = [IO.MemoryStream]::new($option.IconPng,$false)
+            try {
+                $original = [Drawing.Image]::FromStream($stream)
+                try { $state.SpellImages[$option.Id] = [Drawing.Bitmap]::new($original,$iconSize,$iconSize) }
+                finally { $original.Dispose() }
+            } catch {
+                Write-Verbose '소환사 주문 아이콘을 열지 못했어요.'
+            } finally { $stream.Dispose() }
+        }
+        $option
+    })
+    $lines = [Math]::Max(1,[Math]::Ceiling($spells.Count / [double]$spellsPerLine))
+    $gap = [Math]::Max(3,[int][Math]::Floor($spellTitle.Height / 7))
+    $top = $spellTitle.Bottom + $gap
+
+    foreach ($row in $spellRows) {
+        $choices = $row.Choices
+        $choices.SuspendLayout()
+        try {
+            foreach ($old in @($choices.Controls)) {
+                $pickerTips.SetToolTip($old,'')
+                $old.Dispose()
+            }
+            $row.Caption.Top = $choices.Top = $top
+            $choices.Height = [int](($row.Caption.Height + $gap) * $lines)
+            $width = [int][Math]::Floor($choices.ClientSize.Width / $spellsPerLine) - $gap
+            foreach ($spell in $spells) {
+                $button = New-Button $spell.Name 0 $width $false
+                $button.Height = $row.Caption.Height
+                $button.Margin = [Windows.Forms.Padding]::new(0,0,$gap,$gap)
+                $button.Font = $spellTitle.Font
+                $button.Image = $state.SpellImages[$spell.Id]
+                $button.TextImageRelation = [Windows.Forms.TextImageRelation]::ImageAboveText
+                $button.ImageAlign = [Drawing.ContentAlignment]::MiddleCenter
+                $button.TextAlign = [Drawing.ContentAlignment]::MiddleCenter
+                $button.Tag = @{ Slot=$row.Slot; Id=$spell.Id }
+                $button.AccessibleName = "$($row.Key) $($spell.Name)"
+                $pickerTips.SetToolTip($button,$spell.Name)
+                $button.Add_Click({ param($sender,$eventArgs) Submit-ChampionPickerSpell $sender.Tag })
+                $choices.Controls.Add($button)
+            }
+        } finally { $choices.ResumeLayout() }
+        $top += $choices.Height + $gap
+    }
+    foreach ($image in $oldImages.Values) { $image.Dispose() }
+    if ($spellPanel.Height -ne $top) {
+        $spellPanel.Height = $top
+        $state.Signature = ''
+        if ($state.Snapshot -and $state.Snapshot.CanChooseSpells) {
+            Set-ChampionPickerSnapshot $state.Snapshot $state.LastRead
+        }
+    }
+}
+
+function Update-ChampionPickerSpells([DateTime]$Now) {
+    $state = $script:championPicker
+    $snapshot = $state.Snapshot
+    $key = if ($snapshot -and $snapshot.CanChooseSpells) { "$($snapshot.ProcessId):$($snapshot.GameId)" } else { '' }
+    if ($state.SpellKey -cne $key) {
+        $state.SpellKey = $key
+        $state.SpellTask = $null
+        $state.NextSpellRead = [DateTime]::MinValue
+        Set-ChampionPickerSpellRows @()
+    }
+    if (!$key) { return }
+
+    if ($state.SpellTask -and $state.SpellTask.IsCompleted) {
+        try { $options = $state.SpellTask.GetAwaiter().GetResult() }
+        catch { $options = @() }
+        $state.SpellTask = $null
+        if ($options) { Set-ChampionPickerSpellRows $options }
+    }
+    if (!$state.SpellTask -and !$state.SpellOptions.Count -and $Now -ge $state.NextSpellRead -and $riotProfile.Cancellation) {
+        $state.SpellTask = $liveChampion.Client.ReadSummonerSpellsAsync($snapshot,$riotProfile.Cancellation.Token)
+        $state.NextSpellRead = $Now.AddSeconds(3)
+    }
+    if (!$state.ChangingSpell -and $state.LastRead -ne [DateTime]::MinValue) {
+        foreach ($row in $spellRows) {
+            $selected = if ($row.Slot -eq 1) { $snapshot.Spell1Id } else { $snapshot.Spell2Id }
+            foreach ($button in $row.Choices.Controls) {
+                $active = $button.Tag.Id -eq $selected
+                $description = if ($active) { '선택됨' } else { '' }
+                if ($button.AccessibleDescription -ceq $description) { continue }
+                $button.BackColor = if ($active) { Color '#82E6C5' } else { Color '#152331' }
+                $button.ForeColor = if ($active) { Color '#102422' } else { Color '#E7F2F6' }
+                $button.FlatAppearance.BorderColor = if ($active) { Color '#82E6C5' } else { Color '#365064' }
+                $button.AccessibleDescription = $description
+            }
+        }
+    }
 }
 
 function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $Ranks) {
@@ -234,7 +375,7 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     $rankVersion = if ($standings -and $standings.ChampionRanksById.Count) {
         "$($standings.revision):$($standings.build)"
     }
-    $signature = "$($Snapshot.ProcessId):$($Snapshot.GameId):${id}:${candidateIds}:${benchIds}:${teamSlots}:${rankVersion}"
+    $signature = "$($Snapshot.ProcessId):$($Snapshot.GameId):${id}:${candidateIds}:${benchIds}:${teamSlots}:${rankVersion}:$($Snapshot.CanChooseSpells)"
     if ($signature -ceq $state.Signature) { return }
     $state.Signature = $signature
 
@@ -252,7 +393,8 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     $benchTitle.Visible = $hasCandidates -and $hasBench
     $teamCards.Visible = $hasTeam
     $teamTitle.Visible = $hasTeam -and ($hasCandidates -or $hasBench)
-    $y = 56
+    $spellPanel.Visible = $Snapshot.CanChooseSpells
+    $y = if ($Snapshot.CanChooseSpells) { $spellPanel.Bottom + 8 } else { 56 }
     if ($hasCandidates) {
         $candidateCards.Top = $y
         $candidateCards.Height = 160 + $(if ($Snapshot.Candidates.Count -gt 5) { 18 } else { 0 })
@@ -295,14 +437,18 @@ function Update-ChampionPicker {
     if ($state.Task -and $state.Task.IsCompleted) {
         try {
             $sent = $state.Task.GetAwaiter().GetResult()
-            $pickerNotice.Text = if ($state.Trading) {
+            $pickerNotice.Text = if ($state.ChangingSpell) {
+                if ($sent) { '주문 변경 완료' } else { '주문을 바꿀 수 없어요' }
+            } elseif ($state.Trading) {
                 if ($sent) { '교환 신청 보냄' } else { '교환할 수 없는 상태예요' }
             } elseif ($sent) { '선택 전달 완료' } else { '선택 가능한 카드가 바뀌었어요' }
         } catch {
-            $pickerNotice.Text = if ($state.Trading) { '롤에서 교환 신청을 확인해 주세요' }
+            $pickerNotice.Text = if ($state.ChangingSpell) { '롤에서 주문을 확인해 주세요' }
+                elseif ($state.Trading) { '롤에서 교환 신청을 확인해 주세요' }
                 else { '롤에서 선택을 확인해 주세요' }
         }
         $state.Task = $null
+        $state.ChangingSpell = $false
         $state.NoticeUntil = $now.AddSeconds(3)
         $matchmaking.NextRead = $now
         $state.LastRead = [DateTime]::MinValue
@@ -316,5 +462,6 @@ function Update-ChampionPicker {
     } else {
         $pickerCountdown.Text = ''
     }
+    Update-ChampionPickerSpells $now
     Set-ChampionPickerEnabled
 }
