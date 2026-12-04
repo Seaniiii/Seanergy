@@ -23,6 +23,9 @@ using System.Text;
 using System.Windows.Forms;
 
 public sealed class AugmentWindow : Form {
+    private const string GameTitle = "League of Legends (TM) Client";
+    private const uint RootWindow = 2;
+
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
@@ -31,6 +34,14 @@ public sealed class AugmentWindow : Form {
     static extern int GetWindowText(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindow(string className, string windowName);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")]
     static extern bool GetClientRect(IntPtr window, out Rectangle rect);
     [DllImport("user32.dll")]
@@ -54,42 +65,69 @@ public sealed class AugmentWindow : Form {
         }
         return crop;
     }
-    public static Rectangle ForegroundGameArea(out uint processId) {
-        return ForegroundArea("League of Legends (TM) Client", out processId);
-    }
-    public static Rectangle ForegroundClientArea() {
-        uint processId;
-        return ForegroundArea("League of Legends", out processId);
-    }
-    public static bool GameWindowExists() {
-        return FindWindow(null, "League of Legends (TM) Client") != IntPtr.Zero;
-    }
-    public static uint GameWindowProcessId() {
-        var window = FindWindow(null, "League of Legends (TM) Client");
-        if (window == IntPtr.Zero) return 0;
-        uint processId;
-        GetWindowThreadProcessId(window, out processId);
-        return processId;
-    }
-    static Rectangle ForegroundArea(string expectedTitle, out uint processId) {
+    public static Rectangle VisibleGameArea(out uint processId) {
         processId = 0;
-        IntPtr hwnd = GetForegroundWindow();
-        var title = new StringBuilder(256);
-        GetWindowText(hwnd, title, title.Capacity);
-        if (!String.Equals(title.ToString(), expectedTitle, StringComparison.OrdinalIgnoreCase))
+        var window = FindWindow(null, GameTitle);
+        if (window == IntPtr.Zero || IsIconic(window) || !IsWindowVisible(window))
             return Rectangle.Empty;
 
         IntPtr old = UsePhysicalScreenCoordinates();
         try {
-            Rectangle rect;
-            Point origin = Point.Empty;
-            if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) ||
-                rect.Width < 640 || rect.Height < 400) return Rectangle.Empty;
-            GetWindowThreadProcessId(hwnd, out processId);
-            return new Rectangle(origin, rect.Size);
+            var area = ScreenClientArea(window);
+            if (area.IsEmpty || (window != GetForegroundWindow() && !OfferAreaIsExposed(window, area)))
+                return Rectangle.Empty;
+            GetWindowThreadProcessId(window, out processId);
+            return area;
         } finally {
             RestoreScreenCoordinates(old);
         }
+    }
+
+    static bool OfferAreaIsExposed(IntPtr window, Rectangle game) {
+        // Screen capture includes windows over the game. Check where the card borders and titles appear.
+        var offer = Rectangle.Union(OfferScreen.BorderBand(game.Size),
+            OfferScreen.ModernLayout(game.Size, 4, false).TitleBand(game.Size));
+        offer.Offset(game.Location);
+        for (int row = 0; row <= 2; row++) {
+            int y = offer.Top + (offer.Height - 1) * row / 2;
+            for (int column = 0; column <= 8; column++) {
+                int x = offer.Left + (offer.Width - 1) * column / 8;
+                var hit = WindowFromPoint(new Point(x, y));
+                if (hit != window && GetAncestor(hit, RootWindow) != window) return false;
+            }
+        }
+        return true;
+    }
+
+    public static Rectangle ForegroundClientArea() {
+        IntPtr window = GetForegroundWindow();
+        var title = new StringBuilder(256);
+        GetWindowText(window, title, title.Capacity);
+        if (!String.Equals(title.ToString(), "League of Legends", StringComparison.OrdinalIgnoreCase))
+            return Rectangle.Empty;
+
+        IntPtr old = UsePhysicalScreenCoordinates();
+        try { return ScreenClientArea(window); }
+        finally { RestoreScreenCoordinates(old); }
+    }
+
+    static Rectangle ScreenClientArea(IntPtr window) {
+        Rectangle rect;
+        Point origin = Point.Empty;
+        if (!GetClientRect(window, out rect) || !ClientToScreen(window, ref origin) ||
+            rect.Width < 640 || rect.Height < 400) return Rectangle.Empty;
+        return new Rectangle(origin, rect.Size);
+    }
+
+    public static bool GameWindowExists() {
+        return FindWindow(null, GameTitle) != IntPtr.Zero;
+    }
+    public static uint GameWindowProcessId() {
+        var window = FindWindow(null, GameTitle);
+        if (window == IntPtr.Zero) return 0;
+        uint processId;
+        GetWindowThreadProcessId(window, out processId);
+        return processId;
     }
     public static Bitmap CaptureRegion(Rectangle region) {
         IntPtr old = UsePhysicalScreenCoordinates();
@@ -947,6 +985,11 @@ $indicatorCards = @(for ($i=0;$i -lt 4;$i++) {
     $plate
 })
 
+# Create the overlay's hidden window before the first display, using physical screen coordinates.
+$overlayCoordinates = [AugmentWindow]::UsePhysicalScreenCoordinates()
+try { $null = $indicator.Handle }
+finally { [AugmentWindow]::RestoreScreenCoordinates($overlayCoordinates) }
+
 function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null) {
     if ($Names.Count -notin 3,4) { return }
     if (!$Layout) { $Layout = [OfferScreen]::ModernLayout($Game.Size,$Names.Count,$false) }
@@ -1367,12 +1410,16 @@ function Update-LiveChampion([uint32]$GameProcess) {
 $timer.Add_Tick({
     try {
         [uint32]$gameProcess = 0
-        $game = [AugmentWindow]::ForegroundGameArea([ref]$gameProcess)
+        $game = [AugmentWindow]::VisibleGameArea([ref]$gameProcess)
         if ($game.IsEmpty) {
             if ($timer.Interval -ne 350) { $timer.Interval = 350 }
             $watch.Area = [Drawing.Rectangle]::Empty
             Clear-AutomaticOffer
-            if ($liveChampion.GameProcess -and ![AugmentWindow]::GameWindowExists()) { Reset-LiveChampion }
+            if ([AugmentWindow]::GameWindowExists()) {
+                $monitorStatus.Text = '롤 경기 화면이 보이면 증강을 자동으로 감지해요.'
+                return
+            }
+            if ($liveChampion.GameProcess) { Reset-LiveChampion }
             Update-ChampionSelect
             return
         }
@@ -1469,7 +1516,7 @@ $timer.Add_Tick({
     } catch {
         Clear-AutomaticOffer
         $watch.LastScan = [DateTime]::UtcNow
-        $monitorStatus.Text = '롤 화면을 읽지 못했어요. 게임 화면이 앞에 있는지 확인해 주세요.'
+        $monitorStatus.Text = '롤 화면을 읽지 못했어요. 게임 화면이 보이는지 확인해 주세요.'
     }
 })
 $form.Add_Shown({
