@@ -392,6 +392,8 @@ function Find-NearCardName([string]$Title, [string[]]$RetryKeys = @()) {
         if (!$name -or ($match -and $name -ne $match)) { return '' }
         $match = $name
     }
+    # Themed card borders can exclude the right title from the visual hints.
+    if (!$match -and $RetryKeys.Count) { return Find-NearCardName $Title }
     return $match
 }
 
@@ -407,7 +409,7 @@ function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Siz
     if ($Canvas.Width -lt 640 -or $Canvas.Height -lt 400 -or $Canvas.Width -gt 8000 -or $Canvas.Height -gt 4500) {
         throw '640×400 이상, 8000×4500 이하의 전체 게임 화면을 사용해 주세요.'
     }
-    $scales = if ($Canvas.Height -le 1440) { @(2, 1, 3) } else { @(1) }
+    $scales = if ($Canvas.Height -le 1440) { @(2, 1, 3, 4) } else { @(1) }
     if ($Quick) { $scales = @($scales[0]) }
     foreach ($index in $Indices) {
         $src = $Layout.Title($Canvas, $index)
@@ -1594,6 +1596,7 @@ if ($StatsFixtureFolder) {
         (Find-CardName @('권가','저항')) -ne '퀸카' -or
         (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발' -or
         (Find-CardName @('너 으 入 어 느 벼','보조 항')) -ne '넘을 수 없는 벽' -or
+        (Find-NearCardName '확보된길' @('마법사물리')) -ne '확보된 킬' -or
         (Find-CardName @('피HI 국','^ 大 그-/','피하량')) -ne '핏빛 코발트' -or
         (Find-CardName @('피HI 국','피하량'))) {
         throw 'Known alternate augment names did not resolve.'
