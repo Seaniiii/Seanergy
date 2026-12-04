@@ -66,6 +66,16 @@ function Test-KitItemIds($Ids, [int]$Count) {
         !@($Ids | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[1-9][0-9]{0,6}$' }).Count
 }
 
+function Test-KitSkillOrder($Skill) {
+    $order = Get-KitValue $Skill 'order'
+    $sample = Get-KitValue $Skill 'sampleCount'
+    if ($order -isnot [string] -or $order -cnotmatch '^[QWER](?:>[QWER]){2,3}$' -or
+        ($sample -isnot [int] -and $sample -isnot [long]) -or $sample -le 0) { return $false }
+
+    $keys = $order -split '>'
+    return @($keys | Select-Object -Unique).Count -eq $keys.Count
+}
+
 function Read-KitSnapshot([string]$Json, [string]$Key) {
     $data = ConvertFrom-Json -InputObject $Json
     if ($data.source -ne 'ARAMKit' -or $data.patch -notmatch '^\d{1,3}\.\d{1,3}$' -or
@@ -132,6 +142,18 @@ function Read-KitSnapshot([string]$Json, [string]$Key) {
     $data | Add-Member -NotePropertyName HasItemBuilds -NotePropertyValue ([bool]$hasItemBuilds)
     $data | Add-Member -NotePropertyName HasItemBuildDetails -NotePropertyValue ($hasItemBuilds -and $hasItemBuildDetails)
     $data | Add-Member -NotePropertyName HasItemBuildIds -NotePropertyValue ($hasItemBuilds -and $hasItemBuildIds)
+    $hasSkillOrderData = $data.PSObject.Properties['skillOrders'] -and $data.skillOrders -is [array] -and
+        $data.skillOrders.Count -le 2 -and !@($data.skillOrders | Where-Object { !(Test-KitSkillOrder $_) }).Count
+    if ($hasSkillOrderData) {
+        $hasSkillOrderData = @($data.skillOrders | Select-Object -ExpandProperty order -Unique).Count -eq $data.skillOrders.Count
+    }
+    $skillOptions = @(if ($hasSkillOrderData) { $data.skillOrders }
+        else {
+            $legacySkill = Get-KitValue $data 'skillOrder'
+            if (Test-KitSkillOrder $legacySkill) { $legacySkill }
+        })
+    $data | Add-Member -NotePropertyName HasSkillOrderData -NotePropertyValue $hasSkillOrderData
+    $data | Add-Member -NotePropertyName SkillOrderOptions -NotePropertyValue $skillOptions
     $hasIcons = $Key -eq 'catalog' -and [bool]($data.names.PSObject.Properties |
         Where-Object { Get-KitValue $_.Value 'icon' } | Select-Object -First 1)
     $data | Add-Member -NotePropertyName HasAugmentIconMetadata -NotePropertyValue $hasIcons
@@ -145,14 +167,15 @@ function Test-NewerKitSnapshot($Candidate, $Current) {
     if ($Candidate.build -ne $Current.build -or $Candidate.revision -ne $Current.revision) { return $false }
 
     $addedMetadata = $false
-    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata','HasItemBuilds','HasItemBuildDetails','HasItemBuildIds') {
+    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata','HasItemBuilds','HasItemBuildDetails','HasItemBuildIds','HasSkillOrderData') {
         $previous = Get-KitValue $Current $field
         $updated = Get-KitValue $Candidate $field
         if ($previous -and !$updated) { return $false }
         if ($updated -and !$previous) { $addedMetadata = $true }
     }
     return $addedMetadata -or ($Candidate.HasItemBuilds -and $Current.HasItemBuilds -and
-        $Candidate.itemBuilds.Count -gt 0 -and $Current.itemBuilds.Count -eq 0)
+        $Candidate.itemBuilds.Count -gt 0 -and $Current.itemBuilds.Count -eq 0) -or
+        ($Candidate.HasSkillOrderData -and $Candidate.SkillOrderOptions.Count -gt $Current.SkillOrderOptions.Count)
 }
 
 function Get-KitSnapshot([string]$Key = 'catalog') {

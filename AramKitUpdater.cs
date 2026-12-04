@@ -89,6 +89,9 @@ public sealed class AramKitUpdater : IDisposable
             var snapshot = Snapshot();
             snapshot["championId"] = championId;
             snapshot["rows"] = ReadRows(Object(detail["augments"]));
+            object skills;
+            if (detail.TryGetValue("skills", out skills) && (skills == null || skills is object[]))
+                snapshot["skillOrders"] = ReadMostPlayedSkillOrders(skills as object[]);
             try
             {
                 if (itemResourcePath != release.Resources)
@@ -108,6 +111,27 @@ public sealed class AramKitUpdater : IDisposable
             result.ChampionJson = serializer.Serialize(snapshot);
         }
         return result;
+    }
+
+    private static object[] ReadMostPlayedSkillOrders(object[] skills)
+    {
+        var samples = new Dictionary<string, int>();
+        foreach (var row in (skills ?? new object[0]).OfType<Dictionary<string, object>>())
+        {
+            string order = Text(row, "order");
+            int sample;
+            if (!Int32.TryParse(Text(row, "sampleCount"), NumberStyles.None, CultureInfo.InvariantCulture, out sample) ||
+                sample <= 0 || !Regex.IsMatch(order, @"\A[QWER](?:>[QWER]){2,3}\z")) continue;
+
+            var keys = order.Split('>');
+            if (keys.Distinct().Count() != keys.Length) continue;
+
+            int previous;
+            if (!samples.TryGetValue(order, out previous) || sample > previous) samples[order] = sample;
+        }
+        return samples.OrderByDescending(row => row.Value).ThenBy(row => row.Key, StringComparer.Ordinal)
+            .Take(2).Select(row => new Dictionary<string, object> { { "order", row.Key }, { "sampleCount", row.Value } })
+            .Cast<object>().ToArray();
     }
 
     internal static object[] ReadItemBuilds(Dictionary<string, object> detail, Dictionary<string, object> names)
@@ -203,14 +227,14 @@ public sealed class AramKitUpdater : IDisposable
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
                 budget.CancelAfter(TimeSpan.FromSeconds(12));
-                string version = await ResolveItemVersionAsync(patch, cacheFolder, budget.Token).ConfigureAwait(false);
+                string version = await ResolveDataDragonVersionAsync(patch, cacheFolder, budget.Token).ConfigureAwait(false);
                 if (version == null) return icons;
                 var requested = ids.Where(IsItemId).Distinct().Take(18).ToArray();
                 string folder = String.IsNullOrEmpty(cacheFolder) ? null : Path.Combine(cacheFolder, version);
                 foreach (string id in requested)
                 {
                     if (folder == null) break;
-                    var image = ReadCachedItemIcon(Path.Combine(folder, id + ".png"));
+                    var image = ReadCachedIcon(Path.Combine(folder, id + ".png"));
                     if (image != null) icons[id] = image;
                 }
                 foreach (string id in requested)
@@ -219,15 +243,10 @@ public sealed class AramKitUpdater : IDisposable
                     if (budget.IsCancellationRequested) break;
                     try
                     {
-                        var uri = new Uri(DataDragon, "cdn/" + version + "/img/item/" + id + ".png");
-                        using (var response = await client.GetAsync(uri, budget.Token).ConfigureAwait(false))
-                        {
-                            if (!response.IsSuccessStatusCode) continue;
-                            var image = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                            if (!IsItemIcon(image)) continue;
-                            icons[id] = image;
-                            if (folder != null) CacheItemIcon(folder, id + ".png", image);
-                        }
+                        var image = await DownloadIconAsync(version, "item/" + id + ".png", budget.Token).ConfigureAwait(false);
+                        if (image == null) continue;
+                        icons[id] = image;
+                        if (folder != null) CacheIcon(folder, id + ".png", image);
                     }
                     catch (HttpRequestException) { }
                     catch (TaskCanceledException) { }
@@ -238,7 +257,84 @@ public sealed class AramKitUpdater : IDisposable
         }, cancellation);
     }
 
-    private async Task<string> ResolveItemVersionAsync(string patch, string cacheFolder, CancellationToken cancellation)
+    public Task<Dictionary<string, byte[]>> ReadSkillIconsAsync(string patch, string champion, string[] keys,
+        string cacheFolder, CancellationToken cancellation)
+    {
+        return Task.Run(async () =>
+        {
+            var icons = new Dictionary<string, byte[]>();
+            // Aphelios levels stats with Q/W/E. His spell images represent the weapon abilities.
+            if (!Regex.IsMatch(patch, @"\A[0-9]{1,3}\.[0-9]{1,3}\z") ||
+                !Regex.IsMatch(champion, @"\A[A-Za-z][A-Za-z0-9]{0,39}\z") ||
+                champion.Equals("Aphelios", StringComparison.OrdinalIgnoreCase)) return icons;
+
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            {
+                budget.CancelAfter(TimeSpan.FromSeconds(12));
+                string version = await ResolveDataDragonVersionAsync(patch, cacheFolder, budget.Token).ConfigureAwait(false);
+                if (version == null) return icons;
+
+                var requested = keys.Where(key => key.Length == 1 && "QWER".Contains(key)).Distinct().ToArray();
+                string folder = String.IsNullOrEmpty(cacheFolder) ? null : Path.Combine(cacheFolder, version, champion);
+                if (folder != null)
+                {
+                    foreach (string key in requested)
+                    {
+                        var image = ReadCachedIcon(Path.Combine(folder, key + ".png"));
+                        if (image != null) icons[key] = image;
+                    }
+                }
+                if (icons.Count == requested.Length || budget.IsCancellationRequested) return icons;
+
+                Dictionary<string, object>[] spells;
+                try
+                {
+                    var uri = new Uri(DataDragon, "cdn/" + version + "/data/ko_KR/champion/" + champion + ".json");
+                    var bundle = await FetchAsync(uri.AbsoluteUri, new JavaScriptSerializer(), budget.Token).ConfigureAwait(false);
+                    spells = Rows(Child(Child(bundle, "data"), champion), "spells").ToArray();
+                }
+                catch (HttpRequestException) { return icons; }
+                catch (TaskCanceledException) { cancellation.ThrowIfCancellationRequested(); return icons; }
+                catch (InvalidDataException) { return icons; }
+                catch (ArgumentException) { return icons; }
+                catch (InvalidOperationException) { return icons; }
+
+                if (spells.Length != 4) return icons;
+                foreach (string key in requested)
+                {
+                    if (icons.ContainsKey(key)) continue;
+                    if (budget.IsCancellationRequested) break;
+                    var asset = Child(spells["QWER".IndexOf(key, StringComparison.Ordinal)], "image");
+                    string filename = asset == null ? String.Empty : Text(asset, "full");
+                    if (!Regex.IsMatch(filename, @"\A[A-Za-z0-9_]{1,100}\.png\z")) continue;
+                    try
+                    {
+                        var image = await DownloadIconAsync(version, "spell/" + filename, budget.Token).ConfigureAwait(false);
+                        if (image == null) continue;
+                        icons[key] = image;
+                        if (folder != null) CacheIcon(folder, key + ".png", image);
+                    }
+                    catch (HttpRequestException) { }
+                    catch (TaskCanceledException) { }
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            return icons;
+        }, cancellation);
+    }
+
+    private async Task<byte[]> DownloadIconAsync(string version, string asset, CancellationToken cancellation)
+    {
+        var uri = new Uri(DataDragon, "cdn/" + version + "/img/" + asset);
+        using (var response = await client.GetAsync(uri, cancellation).ConfigureAwait(false))
+        {
+            if (!response.IsSuccessStatusCode) return null;
+            var image = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            return IsValidIcon(image) ? image : null;
+        }
+    }
+
+    private async Task<string> ResolveDataDragonVersionAsync(string patch, string cacheFolder, CancellationToken cancellation)
     {
         string version;
         if (itemVersions.TryGetValue(patch, out version)) return version;
@@ -272,7 +368,7 @@ public sealed class AramKitUpdater : IDisposable
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static bool IsItemIcon(byte[] image)
+    private static bool IsValidIcon(byte[] image)
     {
         return image.Length >= 33 && image.Length <= MaxItemIconSize &&
             PngSignature.SequenceEqual(image.Take(8)) &&
@@ -280,19 +376,19 @@ public sealed class AramKitUpdater : IDisposable
             image[20] == 0 && image[21] == 0 && image[22] == 0 && image[23] > 0 && image[23] <= 128;
     }
 
-    private static byte[] ReadCachedItemIcon(string path)
+    private static byte[] ReadCachedIcon(string path)
     {
         try
         {
             if (new FileInfo(path).Length > MaxItemIconSize) return null;
             var image = File.ReadAllBytes(path);
-            return IsItemIcon(image) ? image : null;
+            return IsValidIcon(image) ? image : null;
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static void CacheItemIcon(string folder, string name, byte[] image)
+    private static void CacheIcon(string folder, string name, byte[] image)
     {
         string path = Path.Combine(folder, name);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
