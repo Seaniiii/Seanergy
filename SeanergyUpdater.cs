@@ -26,6 +26,8 @@ internal sealed class SeanergyUpdater : IDisposable
     internal SeanergyUpdater(string root)
         : this(root, new HttpClientHandler { AllowAutoRedirect = false })
     {
+        // The legacy Framework compiler can default to TLS versions that GitHub no longer accepts.
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
     }
 
     internal SeanergyUpdater(string root, HttpMessageHandler handler)
