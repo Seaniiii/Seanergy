@@ -364,6 +364,12 @@ function Find-CardName([string[]]$Lines) {
             '권가' { return Get-CardNameForKey '퀸카' }
             'e러페포h卜' { return Get-CardNameForKey '트럼펫폭발' }
             '너으入어느벼' { return Get-CardNameForKey '넘을수없는벽' }
+            '呑人' {
+                if ($Lines.Count -ge 3 -and (Normalize-CardName $Lines[1]) -eq '曰丁' -and
+                    (Normalize-CardName $Lines[2]) -eq '저항') {
+                    return Get-CardNameForKey '흡수'
+                }
+            }
             '피hi국' {
                 if ($Lines.Count -ge 2 -and (Normalize-CardName $Lines[1]) -eq '大그') {
                     return Get-CardNameForKey '핏빛코발트'
@@ -1597,6 +1603,8 @@ if ($StatsFixtureFolder) {
         (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발' -or
         (Find-CardName @('너 으 入 어 느 벼','보조 항')) -ne '넘을 수 없는 벽' -or
         (Find-NearCardName '확보된길' @('마법사물리')) -ne '확보된 킬' -or
+        (Find-CardName @('呑 人','曰 丁','저항')) -ne '흡수' -or
+        (Find-CardName @('呑 人','曰 丁','속도')) -or
         (Find-CardName @('피HI 국','^ 大 그-/','피하량')) -ne '핏빛 코발트' -or
         (Find-CardName @('피HI 국','피하량'))) {
         throw 'Known alternate augment names did not resolve.'
