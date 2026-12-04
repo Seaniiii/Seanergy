@@ -16,6 +16,18 @@ powershell.exe -NoProfile -STA -File .\AugmentLens.ps1
 powershell.exe -NoProfile -File .\Build.ps1
 ```
 
+## 배포 ZIP으로 실행
+
+[GitHub Releases](https://github.com/Seaniiii/Seanergy/releases) 또는 직접 받은 ZIP을 쓰는 경우, 쓰기 가능한 폴더에 압축을 모두 풀고 `Seanergy.exe`를 엽니다. 압축을 푼 같은 폴더에서 계속 실행하면 시작할 때마다 공개 최신 버전을 확인합니다. 새 버전의 다운로드와 검증이 끝난 후 해당 버전이 실행됩니다. 업데이트할 수 없으면 설치된 버전으로 실행합니다.
+
+### 배포 ZIP 만들기
+
+```powershell
+powershell.exe -NoProfile -File .\Build-Release.ps1 -Version v0.1.0
+```
+
+빌드 결과는 `dist/Seanergy-Windows.zip`입니다. 최초 전달용 ZIP과 Release 첨부에 동일한 패키지 형식을 사용합니다. 이후에는 `v0.1.1`처럼 높은 버전의 태그를 푸시하면 GitHub Actions가 해당 태그의 소스로 ZIP을 만들어 Release에 등록합니다.
+
 ## 기능
 
 - 챔피언 선택 중 내 챔피언, 후보, 대기석, 아군 및 남은 시간을 표시합니다. 후보 선택과 대기석 교체를 롤 클라이언트에 전달할 수 있습니다.
