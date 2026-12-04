@@ -778,9 +778,6 @@ $liveStatsStatus = New-Label '' 260 11 ($liveStatsPanel.Width-284) 28 9 '#AEBDC8
 $liveStatsStatus.TextAlign = [Drawing.ContentAlignment]::MiddleRight
 $liveStatsPanel.Controls.AddRange([Windows.Forms.Control[]]@($liveStatsTitle,$liveStatsStatus))
 $liveStatFields = @(
-    @{ Key='level'; Label='레벨'; Format='N0' }
-    @{ Key='currentHealth'; Label='체력'; Format='N0' }
-    @{ Key='currentGold'; Label='보유 골드'; Format='N0' }
     @{ Key='moveSpeed'; Label='이동 속도'; Format='N0' }
     @{ Key='abilityHaste'; Label='스킬 가속'; Format='N0' }
     @{ Key='attackDamage'; Label='공격력'; Format='N0' }
@@ -842,10 +839,7 @@ function Set-LiveStatsValues($Snapshot, [string]$Message) {
             if ($null -ne $lethality) { $value = $lethality }
         }
         $caption = if ($null -eq $value) { '—' } else { $value.ToString($field.Format) }
-        if ($field.Key -eq 'currentHealth' -and $null -ne $value) {
-            $maxHealth = $Snapshot.GetValue('maxHealth')
-            if ($null -ne $maxHealth) { $caption += ' / ' + $maxHealth.ToString('N0') }
-        } elseif ($field.Key -eq 'critChance' -and $Snapshot) {
+        if ($field.Key -eq 'critChance' -and $Snapshot) {
             $damage = $Snapshot.GetValue('critDamage')
             # Riot reports critical chance as a ratio and critical damage in percent points.
             $caption += ' · ' + $(if ($null -eq $damage) { '—' } else { $damage.ToString("0.#'%'") })
