@@ -2,6 +2,10 @@
 
 리그 오브 레전드 무작위 총력전: 아수라장용 Windows 보조 도구입니다. Windows 한국어 OCR로 게임 화면의 증강 이름을 읽고, ARAMKit 통계와 연결합니다.
 
+**[Windows용 최신 Seanergy 다운로드 (.zip)](https://github.com/Seaniiii/Seanergy/releases/latest/download/Seanergy-Windows.zip)**
+
+압축을 모두 풀고 `Seanergy.exe`를 실행하세요.
+
 ## 실행
 
 Windows 10 또는 11에서 Windows PowerShell 5.1과 한국어 OCR 언어 팩을 사용합니다. 저장소를 내려받은 폴더에서 실행합니다.
