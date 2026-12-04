@@ -1017,11 +1017,18 @@ function Show-Offer([string[]]$Names, [Drawing.Rectangle]$Game, $Layout = $null)
             $plate.Rank=if ($championEntry -and $null -ne $championEntry.Rank) { '{0}위' -f $championEntry.Rank }
                 elseif ($differentRelease -and $known) { '패치 갱신 중' }
                 elseif ($champion -and $known) { '집계 없음' } else { '' }
+            $rankSample=if ($championEntry -and $null -ne $championEntry.Rank) { $championEntry.Stats.sampleCount }
+            $plate.RankSample=if ($rankSample) { '{0:N0}' -f $rankSample } else { '' }
+            $plate.LowRankSample=$rankSample -gt 0 -and $rankSample -lt $lowSampleThreshold
             $record=if ($shared -and $entry) { $shared.ById[$entry.id] }
             $plate.Pick=if ($record) { '{0:P2}' -f $record.pickRate } else { '—' }
-            $plate.Sample=if (!$record) { '—' } elseif ($record.sampleCount -lt $lowSampleThreshold) { '⚠ {0:N0}' -f $record.sampleCount } else { '{0:N0}' -f $record.sampleCount }
+            $plate.Sample=if ($record) { '{0:N0}' -f $record.sampleCount } else { '—' }
             $rankDescription=if ($plate.Rank) { " $($plate.RankChampion) 기준 등급 내 순위 $($plate.Rank)" } else { '' }
-            $plate.AccessibleName="$($plate.Text) $($plate.Rarity)$rankDescription 전체 픽률 $($plate.Pick) 표본 $($plate.Sample)"
+            if ($plate.RankSample) {
+                $rankDescription += " 챔피언 표본 $($plate.RankSample)경기"
+                if ($plate.LowRankSample) { $rankDescription += (' 표본 {0:N0}경기 미만 주의' -f $lowSampleThreshold) }
+            }
+            $plate.AccessibleName="$($plate.Text) $($plate.Rarity)$rankDescription 전체 픽률 $($plate.Pick) 전체 표본 $($plate.Sample)"
             $x=[int]($Game.Left+$Layout.Center($Game.Size,$i)-$area.Left-$width/2)
             $plate.SetBounds($x,0,$width,$height)
             $plate.Invalidate()
@@ -1617,6 +1624,8 @@ if ($StatsFixtureFolder) {
     $overall = (Get-KitSnapshot).ById[[string]$first.Stats.id]
     if (!$indicator.Visible -or $indicatorCards[0].Text -ne $firstName -or
         $indicatorCards[0].Pick -ne ('{0:P2}' -f $overall.pickRate) -or
+        $indicatorCards[0].Sample -ne ('{0:N0}' -f $overall.sampleCount) -or
+        $indicatorCards[0].RankSample -ne ('{0:N0}' -f $first.Stats.sampleCount) -or
         $indicatorCards[0].RankChampion -ne '애쉬' -or $indicatorCards[0].Rank -ne '1위' -or
         $indicatorCards[1].Rank -ne '2위' -or $indicatorCards[0].AccessibleName -match '승률' -or
         $indicatorCards[2].Text -ne '인식 못 함' -or $indicatorCards[2].Rank -or $indicatorCards[3].Text -ne '유레카') {
@@ -1630,6 +1639,40 @@ if ($StatsFixtureFolder) {
             $image.Save(([IO.Path]::ChangeExtension($StatsPreview,'offer.png')),[Drawing.Imaging.ImageFormat]::Png)
         } finally { $image.Dispose() }
     }
+    $selectedChampion = $script:activeChampion
+    $rankedStats = $selectedChampion.Entries[(Normalize-CardName $firstName)].Stats
+    $originalSample = $rankedStats.sampleCount
+    $originalRevision = $selectedChampion.Snapshot.revision
+    try {
+        foreach ($count in 2999,3000) {
+            $rankedStats.sampleCount = $count
+            Show-Offer $offer ([Drawing.Rectangle]::new(-2000,-1500,1280,720))
+            $plate = $indicatorCards[0]
+            if ($overall.sampleCount -lt 3000 -or $plate.Rank -ne '1위' -or
+                $plate.RankSample -ne ('{0:N0}' -f $count) -or $plate.Sample -ne ('{0:N0}' -f $overall.sampleCount) -or
+                $plate.LowRankSample -ne ($count -lt 3000) -or
+                !$plate.AccessibleName.Contains(('챔피언 표본 {0:N0}경기' -f $count)) -or
+                !$plate.AccessibleName.Contains(('전체 표본 {0:N0}' -f $overall.sampleCount))) {
+                throw 'The rank warning or sample labels used the wrong population.'
+            }
+        }
+        $selectedChampion.Snapshot.revision = 'previous-fixture-revision'
+        Show-Offer $offer ([Drawing.Rectangle]::new(-2000,-1500,1280,720))
+        if ($plate.Rank -ne '패치 갱신 중' -or $plate.RankSample -or $plate.LowRankSample) {
+            throw 'An out-of-date champion sample was displayed.'
+        }
+        $script:activeChampion = $null
+        Show-Offer $offer ([Drawing.Rectangle]::new(-2000,-1500,1280,720))
+        if ($plate.Rank -or $plate.RankSample -or $plate.LowRankSample -or
+            $plate.Sample -ne ('{0:N0}' -f $overall.sampleCount)) {
+            throw 'Global stats were lost or given a champion warning without a champion.'
+        }
+    } finally {
+        $script:activeChampion = $selectedChampion
+        $rankedStats.sampleCount = $originalSample
+        $selectedChampion.Snapshot.revision = $originalRevision
+    }
+    Write-Output 'Overlay sample scopes OK: 2,999 warns, 3,000 does not, and stale or unavailable champion data is omitted.'
     Clear-AutomaticOffer
     $championInput.Text = '아리'
     if ($script:activeChampion) { throw 'Previous champion stats were not cleared.' }
