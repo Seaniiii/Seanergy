@@ -408,9 +408,19 @@ function Read-CardTitleRegion($Frame, [Drawing.Rectangle]$Source, [int]$Scale) {
     try { Read-CardText $region } finally { $region.Dispose() }
 }
 
+function Find-BlitzAugmentFromDescription([string[]]$Lines) {
+    $description = Normalize-Name ($Lines -join '')
+    if ($description.Contains('강철주먹효과로강화된기본공격과스킬이') -and
+        $description.Contains('대상및주변적에게추가로피해')) {
+        return Get-CardNameForKey '꽁'
+    }
+    return ''
+}
+
 function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Size,
     [Drawing.Point]$Offset = [Drawing.Point]::Empty, [OfferLayout]$Layout = [OfferScreen]::LegacyLayout($Canvas),
-    [int[]]$Indices = (0..($Layout.Count - 1)), [switch]$Quick, [string[]]$RetryKeys = @()) {
+    [int[]]$Indices = (0..($Layout.Count - 1)), [switch]$Quick, [string[]]$RetryKeys = @(),
+    [switch]$ReadBlitzDescription) {
     if (!$script:ocr) { throw 'Windows에서 한국어 OCR을 사용할 수 없습니다.' }
     if ($Canvas.Width -lt 640 -or $Canvas.Height -lt 400 -or $Canvas.Width -gt 8000 -or $Canvas.Height -gt 4500) {
         throw '640×400 이상, 8000×4500 이하의 전체 게임 화면을 사용해 주세요.'
@@ -465,6 +475,16 @@ function Get-CardNames([Drawing.Image]$Frame, [Drawing.Size]$Canvas = $Frame.Siz
                     $match = Find-CardName @(Read-CardTitleRegion $Frame $src $view[2])
                     if ($match) { break }
                 }
+            }
+        }
+        if (!$match -and !$Quick -and $ReadBlitzDescription) {
+            $description = $Layout.Title($Canvas, $index)
+            $description.Y = [int][Math]::Round($Canvas.Height * .459)
+            $description.Height = [int][Math]::Ceiling($Canvas.Height * .555) - $description.Y
+            $description.Inflate(-[int][Math]::Round($description.Width * .045), 0)
+            $description.Offset(-$Offset.X, -$Offset.Y)
+            if (([Drawing.Rectangle]::new([Drawing.Point]::Empty, $Frame.Size)).Contains($description)) {
+                $match = Find-BlitzAugmentFromDescription @(Read-CardTitleRegion $Frame $description 2)
             }
         }
         $match
@@ -1500,17 +1520,19 @@ $timer.Add_Tick({
                 if ($elapsed -lt 900) { return }
                 $unread = 0..($layout.Count - 1) | Where-Object { !$watch.Names[$_] -and $watch.Attempts[$_] -eq 1 } | Select-Object -First 1
                 if ($null -eq $unread) { return }
-                if ($script:augmentIconMatcher) {
+                $readBlitzDescription = $liveChampion.ChampionId -eq '53'
+                if ($script:augmentIconMatcher -or $readBlitzDescription) {
                     $title = $layout.Title($game.Size,$unread)
-                    $aboveTitle = [Drawing.Rectangle]::FromLTRB(
-                        $title.Left,([int][Math]::Floor($game.Height * .135)),$title.Right,$title.Bottom)
-                    $retryArea = $aboveTitle
-                    $retryArea.Offset($game.Location)
-                    $retryFrame = [AugmentWindow]::CaptureRegion($retryArea)
+                    $bottom = if ($readBlitzDescription) { [int][Math]::Ceiling($game.Height * .555) } else { $title.Bottom }
+                    $retryArea = [Drawing.Rectangle]::FromLTRB(
+                        $title.Left,([int][Math]::Floor($game.Height * .135)),$title.Right,$bottom)
+                    $screenRetry = $retryArea
+                    $screenRetry.Offset($game.Location)
+                    $retryFrame = [AugmentWindow]::CaptureRegion($screenRetry)
                     try {
-                        if ([OfferScreen]::TitleSignature($retryFrame,$title,$aboveTitle.Location) -ne $watch.Signatures[$unread]) { return }
-                        $keys = @(Get-AugmentVisualCandidates $retryFrame $game.Size $aboveTitle.Location $layout $unread)
-                        $watch.Names[$unread] = Get-CardNames $retryFrame $game.Size $aboveTitle.Location $layout -Indices $unread -RetryKeys $keys
+                        if ([OfferScreen]::TitleSignature($retryFrame,$title,$retryArea.Location) -ne $watch.Signatures[$unread]) { return }
+                        $keys = @(Get-AugmentVisualCandidates $retryFrame $game.Size $retryArea.Location $layout $unread)
+                        $watch.Names[$unread] = Get-CardNames $retryFrame $game.Size $retryArea.Location $layout -Indices $unread -RetryKeys $keys -ReadBlitzDescription:$readBlitzDescription
                     } finally { $retryFrame.Dispose() }
                 } else {
                     $watch.Names[$unread] = Get-CardNames $frame $game.Size $titles.Location $layout -Indices $unread
@@ -1605,6 +1627,8 @@ if ($StatsFixtureFolder) {
         (Find-NearCardName '확보된길' @('마법사물리')) -ne '확보된 킬' -or
         (Find-CardName @('呑 人','曰 丁','저항')) -ne '흡수' -or
         (Find-CardName @('呑 人','曰 丁','속도')) -or
+        (Find-BlitzAugmentFromDescription @('강철 주먹 효과로 강화된 기본 공격과','스킬이 대상 및 주변 적에게 추가로 피해를','입힙니다.')) -ne '꽁!' -or
+        (Find-BlitzAugmentFromDescription @('강철 주먹 효과로 강화된 기본 공격과 스킬이 적에게 피해를 입힙니다.')) -or
         (Find-CardName @('피HI 국','^ 大 그-/','피하량')) -ne '핏빛 코발트' -or
         (Find-CardName @('피HI 국','피하량'))) {
         throw 'Known alternate augment names did not resolve.'
