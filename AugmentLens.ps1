@@ -1149,41 +1149,80 @@ $matchmaking = @{
     ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0; AutoAttemptedProcessId=0
     Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
     StartableLobby=$null; StoppableLobby=$null; Searching=$false
-    PartyLobby=$null; AutoStartLobby=$null; AutoStartCount=0
+    PartyLobby=$null; AutoStartCount=0; AutoStartHandledLobby=''; AutoStartSaveFailed=$false
     SearchRequest=$null; Stopping=$false; SearchBlockedUntil=[DateTime]::MinValue
     ClientRunning=$true; LaunchBlockedUntil=[DateTime]::MinValue
 }
 
+$partyAutoStartPath = if (!$SelfTest -and $localAppData) { Join-Path $localAppData 'AugmentLens\matchmaking-settings.json' }
+
+function Read-PartyAutoStart {
+    if (!$partyAutoStartPath -or ![IO.File]::Exists($partyAutoStartPath)) { return }
+    try {
+        $saved = [IO.File]::ReadAllText($partyAutoStartPath) | ConvertFrom-Json
+        if ($saved.memberCount -in @(0,2,3) -and $saved.handledLobby -match '^(?:[0-9A-F]{64})?$') {
+            $matchmaking.AutoStartCount = [int]$saved.memberCount
+            $matchmaking.AutoStartHandledLobby = [string]$saved.handledLobby
+        }
+    } catch { Write-Verbose '매칭 자동 시작 설정을 읽지 못했어요.' }
+}
+
+function Save-PartyAutoStart {
+    if (!$partyAutoStartPath) { return $true }
+    $temp = $partyAutoStartPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($partyAutoStartPath))
+        $settings = @{ memberCount=$matchmaking.AutoStartCount; handledLobby=$matchmaking.AutoStartHandledLobby }
+        [IO.File]::WriteAllText($temp, ($settings | ConvertTo-Json -Compress))
+        if ([IO.File]::Exists($partyAutoStartPath)) { [IO.File]::Replace($temp,$partyAutoStartPath,[NullString]::Value) }
+        else { [IO.File]::Move($temp,$partyAutoStartPath) }
+        return $true
+    } catch { return $false }
+    finally {
+        if ([IO.File]::Exists($temp)) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue }
+    }
+}
+
 function Set-PartyAutoStart([int]$Count) {
-    $matchmaking.AutoStartLobby = if ($Count) { $matchmaking.PartyLobby }
+    $previous = $matchmaking.AutoStartCount
     $matchmaking.AutoStartCount = $Count
+    $matchmaking.AutoStartSaveFailed = !(Save-PartyAutoStart)
+    if ($matchmaking.AutoStartSaveFailed) { $matchmaking.AutoStartCount = $previous }
+}
+
+function Mark-PartyAutoStartHandled($Lobby) {
+    if ($matchmaking.AutoStartCount -eq 0 -or $matchmaking.AutoStartHandledLobby -eq $Lobby.AutoStartKey) { return $true }
+    $matchmaking.AutoStartHandledLobby = $Lobby.AutoStartKey
+    $matchmaking.AutoStartSaveFailed = !(Save-PartyAutoStart)
+    return !$matchmaking.AutoStartSaveFailed
 }
 
 function Update-PartyAutoStartControls {
     $lobby = $matchmaking.PartyLobby
-    $canConfigure = [bool]($lobby -and $lobby.MemberCount -gt 0 -and !$matchmaking.SearchRequest -and
-        ([DateTime]::UtcNow - $matchmaking.LastReady).TotalSeconds -lt 2.5)
     foreach ($button in $partyAutoStartButtons) {
-        $button.Enabled = $canConfigure
         $selected = $button.Tag -eq $matchmaking.AutoStartCount
         $button.FlatAppearance.BorderColor = if ($selected) { Color '#88E3C4' } else { Color '#345062' }
         $button.AccessibleDescription = if ($selected) { '현재 설정' } else { '' }
     }
-    $partyAutoStartStatus.Text = if (!$canConfigure) {
-        '방장으로 대기 중일 때 설정 가능'
-    } elseif ($matchmaking.AutoStartCount) {
+    $partyAutoStartStatus.Text = if ($matchmaking.AutoStartSaveFailed) {
+        '자동 시작 설정 저장 실패'
+    } elseif (!$matchmaking.AutoStartCount) { '' }
+    elseif (!$lobby -or $lobby.MemberCount -lt 1) {
+        '방장 로비에서 자동 적용'
+    } elseif ($matchmaking.AutoStartHandledLobby -eq $lobby.AutoStartKey) {
+        '이 로비에서는 다시 시작하지 않음'
+    } else {
         "인원 $($lobby.MemberCount)/$($matchmaking.AutoStartCount) · 대기 중"
-    } else { '' }
+    }
 }
+Read-PartyAutoStart
 Update-PartyAutoStartControls
 
 foreach ($button in $partyAutoStartButtons) {
     $button.Add_Click({
         param($sender, $eventArgs)
-        if ($sender.Tag -eq 0 -or $matchmaking.PartyLobby) {
-            Set-PartyAutoStart $sender.Tag
-            Update-PartyAutoStartControls
-        }
+        Set-PartyAutoStart $sender.Tag
+        Update-PartyAutoStartControls
     })
 }
 
@@ -1231,7 +1270,11 @@ $declineMatchButton.Add_Click({ Send-MatchmakingResponse $false })
 function Send-MatchmakingSearchAction([bool]$Stop, [int]$TargetMemberCount = 0) {
     if (!(Test-MatchmakingSearchActionAvailable ([DateTime]::UtcNow) $Stop) -or [AugmentWindow]::GameWindowExists()) { return }
     $lobby = if ($Stop) { $matchmaking.StoppableLobby } else { $matchmaking.StartableLobby }
-    Set-PartyAutoStart 0
+    $saved = Mark-PartyAutoStartHandled $lobby
+    if ($TargetMemberCount -and !$saved) {
+        Update-PartyAutoStartControls
+        return
+    }
     $matchmaking.PartyLobby = $null
     $matchmaking.StartableLobby = $null
     $matchmaking.StoppableLobby = $null
@@ -1298,11 +1341,9 @@ function Update-Matchmaking {
             $activity = $matchmaking.Read.GetAwaiter().GetResult()
             $matchmaking.ProcessId = $activity.ReadyProcessId
             $matchmaking.PartyLobby = $activity.Lobby
-            if ($matchmaking.AutoStartLobby -and !$matchmaking.AutoStartLobby.IsSameLobby($activity.Lobby)) {
-                Set-PartyAutoStart 0
-            }
             $matchmaking.StartableLobby = $activity.StartableLobby
             $matchmaking.StoppableLobby = $activity.StoppableLobby
+            if ($activity.StoppableLobby) { $null = Mark-PartyAutoStartHandled $activity.StoppableLobby }
             $matchmaking.Searching = $activity.IsSearching
             $matchmaking.ClientRunning = $activity.IsClientRunning
             Set-ChampionPickerSnapshot $activity.Selection $matchmaking.ReadStarted
@@ -1316,7 +1357,6 @@ function Update-Matchmaking {
         } catch {
             $matchmaking.ProcessId = 0
             $matchmaking.PartyLobby = $null
-            Set-PartyAutoStart 0
             $matchmaking.StartableLobby = $null
             $matchmaking.StoppableLobby = $null
             $matchmaking.Searching = $false
@@ -1329,7 +1369,6 @@ function Update-Matchmaking {
     if ([AugmentWindow]::GameWindowExists()) {
         $matchmaking.ProcessId = 0
         $matchmaking.PartyLobby = $null
-        Set-PartyAutoStart 0
         $matchmaking.StartableLobby = $null
         $matchmaking.StoppableLobby = $null
         $matchmaking.Searching = $false
@@ -1353,7 +1392,8 @@ function Update-Matchmaking {
         elseif ($matchmaking.Searching) { '매칭 중' }
         else { '' }
     $showStart = !$pending -and (Test-MatchmakingSearchActionAvailable $now $false)
-    if ($showStart -and $matchmaking.AutoStartCount -gt 0 -and
+    if ($showStart -and !$matchmaking.AutoStartSaveFailed -and $matchmaking.AutoStartCount -gt 0 -and
+        $matchmaking.AutoStartHandledLobby -ne $matchmaking.StartableLobby.AutoStartKey -and
         $matchmaking.StartableLobby.MemberCount -eq $matchmaking.AutoStartCount) {
         Send-MatchmakingSearchAction $false $matchmaking.AutoStartCount
         return

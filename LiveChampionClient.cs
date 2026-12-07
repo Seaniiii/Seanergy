@@ -172,6 +172,7 @@ public sealed class MatchmakingLobby
     internal long QueueId { get; private set; }
     internal bool CanStartActivity { get; private set; }
     public int MemberCount { get; private set; }
+    public string AutoStartKey { get; private set; }
 
     internal MatchmakingLobby(int processId, string partyId, long queueId, bool canStartActivity, int memberCount)
     {
@@ -180,6 +181,9 @@ public sealed class MatchmakingLobby
         QueueId = queueId;
         CanStartActivity = canStartActivity;
         MemberCount = memberCount;
+        var key = String.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}", processId, queueId, partyId);
+        using (var sha = SHA256.Create())
+            AutoStartKey = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "");
     }
 
     public bool IsSameLobby(MatchmakingLobby other)
