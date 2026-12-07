@@ -365,6 +365,7 @@ function Find-CardName([string[]]$Lines) {
             'e러페포h卜' { return Get-CardNameForKey '트럼펫폭발' }
             '너으入어느벼' { return Get-CardNameForKey '넘을수없는벽' }
             '응급처치카트' { return Get-CardNameForKey '응급처치키트' }
+            '보서거트리' { return Get-CardNameForKey '보석건틀릿' }
             '呑人' {
                 if ($Lines.Count -ge 3 -and (Normalize-CardName $Lines[1]) -eq '曰丁' -and
                     (Normalize-CardName $Lines[2]) -eq '저항') {
@@ -1626,6 +1627,7 @@ if ($StatsFixtureFolder) {
         (Find-CardName @('E 러페 포H卜','보조 피하량')) -ne '트럼펫 폭발' -or
         (Find-CardName @('너 으 入 어 느 벼','보조 항')) -ne '넘을 수 없는 벽' -or
         (Find-CardName @('응급처치 카트','보조 저항')) -ne '응급처치 키트' -or
+        (Find-CardName @('보서 거 트리','피하량')) -ne '보석 건틀릿' -or
         (Find-NearCardName '확보된길' @('마법사물리')) -ne '확보된 킬' -or
         (Find-CardName @('呑 人','曰 丁','저항')) -ne '흡수' -or
         (Find-CardName @('呑 人','曰 丁','속도')) -or
