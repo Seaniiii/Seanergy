@@ -753,6 +753,22 @@ foreach ($control in @($autoAcceptOption,$matchLabel,$startMatchButton,$stopMatc
     $control.Top += 32
     if ($control -ne $autoAcceptOption) { $control.Left += $uiWidth-740 }
 }
+$partyAutoStartLabel = New-Label '매칭 자동 시작 · 나 포함' 26 298 160 28 10 '#C3D0D7'
+$partyAutoStartButtons = @(
+    (New-Button '끔' 190 44 $false)
+    (New-Button '2명' 240 44 $false)
+    (New-Button '3명' 290 44 $false)
+)
+$partyAutoStartStatus = New-Label '' 346 298 220 28 10 '#88E3C4'
+$partyAutoStartButtons[0].Tag = 0
+$partyAutoStartButtons[1].Tag = 2
+$partyAutoStartButtons[2].Tag = 3
+foreach ($button in $partyAutoStartButtons) {
+    $button.Top = 298
+    $button.Height = 28
+    $button.FlatAppearance.BorderSize = 1
+}
+$toolsPanel.Controls.AddRange([Windows.Forms.Control[]](@($partyAutoStartLabel,$partyAutoStartStatus) + $partyAutoStartButtons))
 $statsButton.FlatAppearance.BorderSize = 1
 $statsButton.BackColor = Color '#263846'
 $statsButton.ForeColor = Color '#F4F7F7'
@@ -1133,8 +1149,42 @@ $matchmaking = @{
     ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0; AutoAttemptedProcessId=0
     Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
     StartableLobby=$null; StoppableLobby=$null; Searching=$false
+    PartyLobby=$null; AutoStartLobby=$null; AutoStartCount=0
     SearchRequest=$null; Stopping=$false; SearchBlockedUntil=[DateTime]::MinValue
     ClientRunning=$true; LaunchBlockedUntil=[DateTime]::MinValue
+}
+
+function Set-PartyAutoStart([int]$Count) {
+    $matchmaking.AutoStartLobby = if ($Count) { $matchmaking.PartyLobby }
+    $matchmaking.AutoStartCount = $Count
+}
+
+function Update-PartyAutoStartControls {
+    $lobby = $matchmaking.PartyLobby
+    $canConfigure = [bool]($lobby -and $lobby.MemberCount -gt 0 -and !$matchmaking.SearchRequest -and
+        ([DateTime]::UtcNow - $matchmaking.LastReady).TotalSeconds -lt 2.5)
+    foreach ($button in $partyAutoStartButtons) {
+        $button.Enabled = $canConfigure
+        $selected = $button.Tag -eq $matchmaking.AutoStartCount
+        $button.FlatAppearance.BorderColor = if ($selected) { Color '#88E3C4' } else { Color '#345062' }
+        $button.AccessibleDescription = if ($selected) { '현재 설정' } else { '' }
+    }
+    $partyAutoStartStatus.Text = if (!$canConfigure) {
+        '방장으로 대기 중일 때 설정 가능'
+    } elseif ($matchmaking.AutoStartCount) {
+        "인원 $($lobby.MemberCount)/$($matchmaking.AutoStartCount) · 대기 중"
+    } else { '' }
+}
+Update-PartyAutoStartControls
+
+foreach ($button in $partyAutoStartButtons) {
+    $button.Add_Click({
+        param($sender, $eventArgs)
+        if ($sender.Tag -eq 0 -or $matchmaking.PartyLobby) {
+            Set-PartyAutoStart $sender.Tag
+            Update-PartyAutoStartControls
+        }
+    })
 }
 
 function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons, [bool]$ShowStart = $false,
@@ -1147,6 +1197,7 @@ function Set-MatchmakingPrompt([string]$Text, [bool]$ShowButtons, [bool]$ShowSta
     $launchLeagueButton.Visible = $launchLeagueButton.Enabled = $ShowLaunch
     $stopMatchButton.Visible = $stopMatchButton.Enabled = $ShowStop
     $stages['대기'].Text = if ($ShowButtons -or $ShowStop) { '매칭' } else { '대기' }
+    Update-PartyAutoStartControls
 }
 
 function Test-MatchmakingSearchActionAvailable([DateTime]$Now, [bool]$Stop) {
@@ -1177,17 +1228,21 @@ function Send-MatchmakingResponse([bool]$Accept, [switch]$Automatic) {
 
 $acceptMatchButton.Add_Click({ Send-MatchmakingResponse $true })
 $declineMatchButton.Add_Click({ Send-MatchmakingResponse $false })
-function Send-MatchmakingSearchAction([bool]$Stop) {
+function Send-MatchmakingSearchAction([bool]$Stop, [int]$TargetMemberCount = 0) {
     if (!(Test-MatchmakingSearchActionAvailable ([DateTime]::UtcNow) $Stop) -or [AugmentWindow]::GameWindowExists()) { return }
     $lobby = if ($Stop) { $matchmaking.StoppableLobby } else { $matchmaking.StartableLobby }
+    Set-PartyAutoStart 0
+    $matchmaking.PartyLobby = $null
     $matchmaking.StartableLobby = $null
     $matchmaking.StoppableLobby = $null
     $matchmaking.Stopping = $Stop
     $matchmaking.SearchBlockedUntil = [DateTime]::MinValue
-    $notice = if ($Stop) { '매칭 중지 중' } else { '매칭 시작 중' }
+    $notice = if ($Stop) { '매칭 중지 중' } elseif ($TargetMemberCount) { '자동 매칭 시작 중' } else { '매칭 시작 중' }
     Set-MatchmakingPrompt $notice $false
     $matchmaking.SearchRequest = if ($Stop) {
         $liveChampion.Client.StopMatchmakingAsync($lobby,$riotProfile.Cancellation.Token)
+    } elseif ($TargetMemberCount) {
+        $liveChampion.Client.StartPartyMatchmakingAsync($lobby,$TargetMemberCount,$riotProfile.Cancellation.Token)
     } else { $liveChampion.Client.StartMatchmakingAsync($lobby,$riotProfile.Cancellation.Token) }
 }
 
@@ -1242,6 +1297,10 @@ function Update-Matchmaking {
         try {
             $activity = $matchmaking.Read.GetAwaiter().GetResult()
             $matchmaking.ProcessId = $activity.ReadyProcessId
+            $matchmaking.PartyLobby = $activity.Lobby
+            if ($matchmaking.AutoStartLobby -and !$matchmaking.AutoStartLobby.IsSameLobby($activity.Lobby)) {
+                Set-PartyAutoStart 0
+            }
             $matchmaking.StartableLobby = $activity.StartableLobby
             $matchmaking.StoppableLobby = $activity.StoppableLobby
             $matchmaking.Searching = $activity.IsSearching
@@ -1256,6 +1315,8 @@ function Update-Matchmaking {
             $matchmaking.LastReady = $matchmaking.ReadStarted
         } catch {
             $matchmaking.ProcessId = 0
+            $matchmaking.PartyLobby = $null
+            Set-PartyAutoStart 0
             $matchmaking.StartableLobby = $null
             $matchmaking.StoppableLobby = $null
             $matchmaking.Searching = $false
@@ -1267,6 +1328,8 @@ function Update-Matchmaking {
 
     if ([AugmentWindow]::GameWindowExists()) {
         $matchmaking.ProcessId = 0
+        $matchmaking.PartyLobby = $null
+        Set-PartyAutoStart 0
         $matchmaking.StartableLobby = $null
         $matchmaking.StoppableLobby = $null
         $matchmaking.Searching = $false
@@ -1290,6 +1353,11 @@ function Update-Matchmaking {
         elseif ($matchmaking.Searching) { '매칭 중' }
         else { '' }
     $showStart = !$pending -and (Test-MatchmakingSearchActionAvailable $now $false)
+    if ($showStart -and $matchmaking.AutoStartCount -gt 0 -and
+        $matchmaking.StartableLobby.MemberCount -eq $matchmaking.AutoStartCount) {
+        Send-MatchmakingSearchAction $false $matchmaking.AutoStartCount
+        return
+    }
     $showStop = !$pending -and (Test-MatchmakingSearchActionAvailable $now $true)
     $showLaunch = !$pending -and !$matchmaking.ClientRunning -and $now -ge $matchmaking.LaunchBlockedUntil
     Set-MatchmakingPrompt $prompt $pending $showStart $showLaunch $showStop

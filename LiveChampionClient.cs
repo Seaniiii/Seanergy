@@ -170,12 +170,21 @@ public sealed class MatchmakingLobby
     internal int ProcessId { get; private set; }
     internal string PartyId { get; private set; }
     internal long QueueId { get; private set; }
+    internal bool CanStartActivity { get; private set; }
+    public int MemberCount { get; private set; }
 
-    internal MatchmakingLobby(int processId, string partyId, long queueId)
+    internal MatchmakingLobby(int processId, string partyId, long queueId, bool canStartActivity, int memberCount)
     {
         ProcessId = processId;
         PartyId = partyId;
         QueueId = queueId;
+        CanStartActivity = canStartActivity;
+        MemberCount = memberCount;
+    }
+
+    public bool IsSameLobby(MatchmakingLobby other)
+    {
+        return other != null && ProcessId == other.ProcessId && PartyId == other.PartyId && QueueId == other.QueueId;
     }
 }
 
@@ -183,18 +192,19 @@ public sealed class LeagueLobbyActivity
 {
     public int ReadyProcessId { get; private set; }
     public ChampionSelectionSnapshot Selection { get; private set; }
-    public MatchmakingLobby StartableLobby { get; private set; }
+    public MatchmakingLobby Lobby { get; private set; }
+    public MatchmakingLobby StartableLobby { get { return Lobby != null && Lobby.CanStartActivity ? Lobby : null; } }
     public MatchmakingLobby StoppableLobby { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsClientRunning { get; private set; }
 
     internal LeagueLobbyActivity(int readyProcessId, ChampionSelectionSnapshot selection,
-        MatchmakingLobby startableLobby = null, MatchmakingLobby stoppableLobby = null,
+        MatchmakingLobby lobby = null, MatchmakingLobby stoppableLobby = null,
         bool isSearching = false, bool isClientRunning = true)
     {
         ReadyProcessId = readyProcessId;
         Selection = selection;
-        StartableLobby = startableLobby;
+        Lobby = lobby;
         StoppableLobby = stoppableLobby;
         IsSearching = isSearching;
         IsClientRunning = isClientRunning;
@@ -323,7 +333,7 @@ public sealed class LiveChampionClient : IDisposable
                 if (phase == "ChampSelect")
                     return new LeagueLobbyActivity(0, await ReadChampionSelectionAsync(lobby, processId, cancellation).ConfigureAwait(false));
                 if (phase == "Lobby")
-                    return new LeagueLobbyActivity(0, null, await ReadMatchmakingLobbyAsync(lobby, processId, true, cancellation).ConfigureAwait(false));
+                    return new LeagueLobbyActivity(0, null, await ReadMatchmakingLobbyAsync(lobby, processId, false, cancellation).ConfigureAwait(false));
                 if (phase == "Matchmaking")
                     return new LeagueLobbyActivity(0, null,
                         stoppableLobby: await ReadMatchmakingLobbyAsync(lobby, processId, false, cancellation).ConfigureAwait(false),
@@ -356,15 +366,22 @@ public sealed class LiveChampionClient : IDisposable
 
     public Task<bool> StartMatchmakingAsync(MatchmakingLobby expected, CancellationToken cancellation)
     {
-        return ChangeMatchmakingSearchAsync(expected, true, cancellation);
+        return ChangeMatchmakingSearchAsync(expected, true, 0, cancellation);
+    }
+
+    public Task<bool> StartPartyMatchmakingAsync(MatchmakingLobby expected, int targetMemberCount, CancellationToken cancellation)
+    {
+        if (targetMemberCount != 2 && targetMemberCount != 3) return Task.FromResult(false);
+        return ChangeMatchmakingSearchAsync(expected, true, targetMemberCount, cancellation);
     }
 
     public Task<bool> StopMatchmakingAsync(MatchmakingLobby expected, CancellationToken cancellation)
     {
-        return ChangeMatchmakingSearchAsync(expected, false, cancellation);
+        return ChangeMatchmakingSearchAsync(expected, false, 0, cancellation);
     }
 
-    private Task<bool> ChangeMatchmakingSearchAsync(MatchmakingLobby expected, bool start, CancellationToken cancellation)
+    private Task<bool> ChangeMatchmakingSearchAsync(MatchmakingLobby expected, bool start, int targetMemberCount,
+        CancellationToken cancellation)
     {
         return Task.Run(async () =>
         {
@@ -377,7 +394,7 @@ public sealed class LiveChampionClient : IDisposable
                     return false;
 
                 var current = await ReadMatchmakingLobbyAsync(lobby, processId, start, cancellation).ConfigureAwait(false);
-                if (current == null || current.PartyId != expected.PartyId || current.QueueId != expected.QueueId)
+                if (!expected.IsSameLobby(current) || (targetMemberCount > 0 && current.MemberCount != targetMemberCount))
                     return false;
 
                 using (var request = new HttpRequestMessage(start ? HttpMethod.Post : HttpMethod.Delete, MatchmakingSearchPath))
@@ -643,7 +660,9 @@ public sealed class LiveChampionClient : IDisposable
     {
         if (json == null) return null;
         var fields = new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
-        if (fields == null || (requireStartable && !IsTrue(fields, "canStartActivity"))) return null;
+        if (fields == null) return null;
+        bool canStartActivity = IsTrue(fields, "canStartActivity");
+        if (requireStartable && !canStartActivity) return null;
 
         object value;
         var member = fields.TryGetValue("localMember", out value) ? value as IDictionary<string, object> : null;
@@ -653,7 +672,11 @@ public sealed class LiveChampionClient : IDisposable
 
         string partyId = Field(fields, "partyId");
         long queueId = Number(game, "queueId");
-        return String.IsNullOrWhiteSpace(partyId) || queueId <= 0 ? null : new MatchmakingLobby(processId, partyId, queueId);
+        if (String.IsNullOrWhiteSpace(partyId) || queueId <= 0) return null;
+
+        var members = Items(fields, "members");
+        int memberCount = members.All(entry => entry is IDictionary<string, object>) ? members.Length : 0;
+        return new MatchmakingLobby(processId, partyId, queueId, canStartActivity, memberCount);
     }
 
     private static async Task<ChampionSelectionSnapshot> ReadChampionSelectionAsync(HttpClient lobby, int processId,
