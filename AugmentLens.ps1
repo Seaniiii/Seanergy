@@ -756,13 +756,15 @@ foreach ($control in @($autoAcceptOption,$matchLabel,$startMatchButton,$stopMatc
 $partyAutoStartLabel = New-Label '매칭 자동 시작 · 나 포함' 26 298 160 28 10 '#C3D0D7'
 $partyAutoStartButtons = @(
     (New-Button '끔' 190 44 $false)
-    (New-Button '2명' 240 44 $false)
-    (New-Button '3명' 290 44 $false)
+    (New-Button '1명' 240 44 $false)
+    (New-Button '2명' 290 44 $false)
+    (New-Button '3명' 340 44 $false)
 )
-$partyAutoStartStatus = New-Label '' 346 298 220 28 10 '#88E3C4'
+$partyAutoStartStatus = New-Label '' 396 298 220 28 10 '#88E3C4'
 $partyAutoStartButtons[0].Tag = 0
-$partyAutoStartButtons[1].Tag = 2
-$partyAutoStartButtons[2].Tag = 3
+$partyAutoStartButtons[1].Tag = 1
+$partyAutoStartButtons[2].Tag = 2
+$partyAutoStartButtons[3].Tag = 3
 foreach ($button in $partyAutoStartButtons) {
     $button.Top = 298
     $button.Height = 28
@@ -1160,7 +1162,7 @@ function Read-PartyAutoStart {
     if (!$partyAutoStartPath -or ![IO.File]::Exists($partyAutoStartPath)) { return }
     try {
         $saved = [IO.File]::ReadAllText($partyAutoStartPath) | ConvertFrom-Json
-        if ($saved.memberCount -in @(0,2,3) -and $saved.handledLobby -match '^(?:[0-9A-F]{64})?$') {
+        if ($saved.memberCount -in @(0,1,2,3) -and $saved.handledLobby -match '^(?:[0-9A-F]{64})?$') {
             $matchmaking.AutoStartCount = [int]$saved.memberCount
             $matchmaking.AutoStartHandledLobby = [string]$saved.handledLobby
         }

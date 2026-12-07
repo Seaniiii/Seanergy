@@ -375,7 +375,7 @@ public sealed class LiveChampionClient : IDisposable
 
     public Task<bool> StartPartyMatchmakingAsync(MatchmakingLobby expected, int targetMemberCount, CancellationToken cancellation)
     {
-        if (targetMemberCount != 2 && targetMemberCount != 3) return Task.FromResult(false);
+        if (targetMemberCount < 1 || targetMemberCount > 3) return Task.FromResult(false);
         return ChangeMatchmakingSearchAsync(expected, true, targetMemberCount, cancellation);
     }
 
