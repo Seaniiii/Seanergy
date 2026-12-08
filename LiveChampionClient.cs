@@ -201,10 +201,11 @@ public sealed class LeagueLobbyActivity
     public MatchmakingLobby StoppableLobby { get; private set; }
     public bool IsSearching { get; private set; }
     public bool IsClientRunning { get; private set; }
+    public bool IsPostGame { get; private set; }
 
     internal LeagueLobbyActivity(int readyProcessId, ChampionSelectionSnapshot selection,
         MatchmakingLobby lobby = null, MatchmakingLobby stoppableLobby = null,
-        bool isSearching = false, bool isClientRunning = true)
+        bool isSearching = false, bool isClientRunning = true, bool isPostGame = false)
     {
         ReadyProcessId = readyProcessId;
         Selection = selection;
@@ -212,6 +213,7 @@ public sealed class LeagueLobbyActivity
         StoppableLobby = stoppableLobby;
         IsSearching = isSearching;
         IsClientRunning = isClientRunning;
+        IsPostGame = isPostGame;
     }
 }
 
@@ -343,7 +345,8 @@ public sealed class LiveChampionClient : IDisposable
                         stoppableLobby: await ReadMatchmakingLobbyAsync(lobby, processId, false, cancellation).ConfigureAwait(false),
                         isSearching: true);
                 bool ready = phase == "ReadyCheck" && await IsReadyCheckPendingAsync(lobby, cancellation).ConfigureAwait(false);
-                return new LeagueLobbyActivity(ready ? processId : 0, null);
+                return new LeagueLobbyActivity(ready ? processId : 0, null, isPostGame:
+                    phase == "WaitingForStats" || phase == "PreEndOfGame" || phase == "EndOfGame");
             }
         }, cancellation);
     }

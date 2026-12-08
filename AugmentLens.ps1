@@ -1345,6 +1345,12 @@ function Update-Matchmaking {
             $matchmaking.PartyLobby = $activity.Lobby
             $matchmaking.StartableLobby = $activity.StartableLobby
             $matchmaking.StoppableLobby = $activity.StoppableLobby
+            if ($activity.IsPostGame -and $matchmaking.AutoStartHandledLobby) {
+                $handledLobby = $matchmaking.AutoStartHandledLobby
+                $matchmaking.AutoStartHandledLobby = ''
+                $matchmaking.AutoStartSaveFailed = !(Save-PartyAutoStart)
+                if ($matchmaking.AutoStartSaveFailed) { $matchmaking.AutoStartHandledLobby = $handledLobby }
+            }
             if ($activity.StoppableLobby) { $null = Mark-PartyAutoStartHandled $activity.StoppableLobby }
             $matchmaking.Searching = $activity.IsSearching
             $matchmaking.ClientRunning = $activity.IsClientRunning
