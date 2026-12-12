@@ -55,7 +55,7 @@ foreach ($row in @($candidateCards,$benchCards,$teamCards)) {
     $row.WrapContents = $false
     $row.AutoScroll = $true
 }
-$benchCards.WrapContents = $true
+$benchCards.AccessibleName = '대기석 챔피언'
 $pickerItemBuilds = New-ItemBuildPanel $pickerWidth
 $pickerItemBuilds.Panel.Left = 32
 $pickerPanel.Controls.AddRange([Windows.Forms.Control[]]@(
@@ -253,16 +253,22 @@ function Update-ChampionPickerSpells([DateTime]$Now) {
 
 function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $Ranks) {
     $Row.SuspendLayout()
+    $scroll = -$Row.AutoScrollPosition.X
     try {
         foreach ($button in @($Row.Controls)) {
             $pickerTips.SetToolTip($button,'')
             $button.Dispose()
         }
         $ids = @(if ($FromBench) { $Snapshot.Bench } else { $Snapshot.Candidates })
-        $columns = if ($FromBench) { 5 } else { [Math]::Max(1,[Math]::Min($ids.Count,5)) }
+        $columns = if ($FromBench) { [Math]::Max(5,$ids.Count) } else { [Math]::Max(1,[Math]::Min($ids.Count,5)) }
         $width = [int][Math]::Floor(($Row.Width-8)/$columns)-6
-        $size = if ($FromBench) { 44 } else { 96 }
-        $height = if ($FromBench) { 70 } else { 218 }
+        if ($FromBench) { $width = [Math]::Max(74,$width) }
+        $size = if ($FromBench) { 40 } else { 96 }
+        $height = if ($FromBench) { 86 } else { 218 }
+        if ($FromBench) {
+            $scrollBar = if (($width+5)*$ids.Count -gt $Row.Width) { [Windows.Forms.SystemInformation]::HorizontalScrollBarHeight } else { 0 }
+            $Row.Height = $height + $scrollBar + 2
+        }
         foreach ($id in $ids) {
             $champion = $Catalog.Champions[[string]$id]
             $name = if ($champion) { $champion.Name } else { "챔피언 $id" }
@@ -274,7 +280,7 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
             $caption = (@($name) + @($details)) -join [Environment]::NewLine
             $button = New-Button $caption 0 $width $false
             $button.Size = [Drawing.Size]::new($width,$height)
-            $button.Margin = [Windows.Forms.Padding]::new(0,0,5,$(if ($FromBench) { 5 } else { 0 }))
+            $button.Margin = [Windows.Forms.Padding]::new(0,0,5,0)
             $button.ChampionName = $name
             $button.Candidate = !$FromBench
             $button.Bench = $FromBench
@@ -301,6 +307,7 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
             $Row.Controls.Add($button)
         }
     } finally { $Row.ResumeLayout() }
+    if ($FromBench -and $scroll) { $Row.AutoScrollPosition = [Drawing.Point]::new($scroll,0) }
 }
 
 function Set-ChampionPickerTeam($Snapshot, $Catalog) {
@@ -419,7 +426,7 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     if ($hasBench) {
         $benchState.Top = $benchTitle.Top = $y
         $benchCards.Top = $y + 36
-        $benchCards.Height = 75 * [Math]::Ceiling($Snapshot.Bench.Count / 5.0)
+        if (!$sameGame) { $benchCards.AutoScrollPosition = [Drawing.Point]::Empty }
         Set-ChampionPickerCards $benchCards $Snapshot $catalog $true $ranks
         $y = $benchCards.Bottom + 14
     }

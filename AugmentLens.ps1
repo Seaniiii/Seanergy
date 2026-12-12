@@ -1147,13 +1147,20 @@ $riotProfileTimer.Interval = 400
 $riotProfileTimer.Add_Tick({ Update-RiotProfile })
 
 $matchmaking = @{
-    Read=$null; ReadStarted=[DateTime]::MinValue; NextRead=[DateTime]::MinValue
+    Read=$null; ReadStarted=[DateTime]::MinValue; NextRead=[DateTime]::MinValue; InChampionSelect=$false
     ProcessId=0; LastReady=[DateTime]::MinValue; RespondedProcessId=0; AutoAttemptedProcessId=0
     Reply=$null; Accepted=$false; Automatic=$false; Notice=''; NoticeUntil=[DateTime]::MinValue
     StartableLobby=$null; StoppableLobby=$null; Searching=$false
     PartyLobby=$null; AutoStartCount=0; AutoStartHandledLobby=''; AutoStartSaveFailed=$false
     SearchRequest=$null; Stopping=$false; SearchBlockedUntil=[DateTime]::MinValue
     ClientRunning=$true; LaunchBlockedUntil=[DateTime]::MinValue
+}
+
+function Set-MatchmakingReadCadence([bool]$InChampionSelect) {
+    if ($matchmaking.InChampionSelect -eq $InChampionSelect) { return }
+    $matchmaking.InChampionSelect = $InChampionSelect
+    $riotProfileTimer.Interval = if ($InChampionSelect) { 125 } else { 400 }
+    $matchmaking.NextRead = $matchmaking.ReadStarted.AddMilliseconds($(if ($InChampionSelect) { 250 } else { 1000 }))
 }
 
 $partyAutoStartPath = if (!$SelfTest -and $localAppData) { Join-Path $localAppData 'AugmentLens\matchmaking-settings.json' }
@@ -1354,6 +1361,7 @@ function Update-Matchmaking {
             if ($activity.StoppableLobby) { $null = Mark-PartyAutoStartHandled $activity.StoppableLobby }
             $matchmaking.Searching = $activity.IsSearching
             $matchmaking.ClientRunning = $activity.IsClientRunning
+            Set-MatchmakingReadCadence $activity.IsChampionSelect
             Set-ChampionPickerSnapshot $activity.Selection $matchmaking.ReadStarted
             if ($matchmaking.ProcessId -ne $matchmaking.RespondedProcessId) {
                 $matchmaking.RespondedProcessId = 0
@@ -1375,6 +1383,7 @@ function Update-Matchmaking {
     }
 
     if ([AugmentWindow]::GameWindowExists()) {
+        Set-MatchmakingReadCadence $false
         $matchmaking.ProcessId = 0
         $matchmaking.PartyLobby = $null
         $matchmaking.StartableLobby = $null
@@ -1387,7 +1396,7 @@ function Update-Matchmaking {
     if (!$matchmaking.Read -and $now -ge $matchmaking.NextRead) {
         $matchmaking.Read = $liveChampion.Client.ReadLobbyActivityAsync($riotProfile.Cancellation.Token)
         $matchmaking.ReadStarted = $now
-        $matchmaking.NextRead = $now.AddSeconds(1)
+        $matchmaking.NextRead = $now.AddMilliseconds($(if ($matchmaking.InChampionSelect) { 250 } else { 1000 }))
     }
 
     $pending = Test-MatchmakingResponsePending $now

@@ -76,6 +76,11 @@ public sealed class SeanergyButton : Button {
                     SeanergyInk.Text(g,Rank+" · "+Rate,new Rectangle(9,art+2,w-18,31),16,SeanergyInk.Ink,true);
                     SeanergyInk.Text(g,Games,new Rectangle(9,art+31,w-18,28),13,SeanergyInk.Muted,false);
                 }
+            }else if(w<132){
+                if(Image!=null)g.DrawImage(Image,(w-34)/2,4,34,34);
+                SeanergyInk.Text(g,ChampionName,new Rectangle(5,39,w-10,18),13,SeanergyInk.Ink,true);
+                SeanergyInk.Text(g,Rank+" · "+Rate,new Rectangle(5,57,w-10,15),11,SeanergyInk.Muted,false);
+                SeanergyInk.Text(g,Games,new Rectangle(5,72,w-10,13),10,SeanergyInk.Muted,false);
             }else{
                 if(Image!=null)g.DrawImage(Image,7,14,40,40);
                 SeanergyInk.Text(g,ChampionName,new Rectangle(54,4,w-57,26),15,SeanergyInk.Ink,true);
@@ -84,7 +89,7 @@ public sealed class SeanergyButton : Button {
             }
         }
         if(!Enabled && (Candidate||Bench) && !Current){
-            int x=Bench?7:w-22, y=Bench?13:8;
+            int x=Bench&&w>=132?7:w-22, y=Bench&&w>=132?13:8;
             using(var background=new SolidBrush(SeanergyInk.Panel)) g.FillRectangle(background,x,y,15,16);
             using(var pen=new Pen(SeanergyInk.Muted)){
                 g.DrawArc(pen,x+4,y+2,6,9,180,180);

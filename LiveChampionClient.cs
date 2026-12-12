@@ -202,10 +202,11 @@ public sealed class LeagueLobbyActivity
     public bool IsSearching { get; private set; }
     public bool IsClientRunning { get; private set; }
     public bool IsPostGame { get; private set; }
+    public bool IsChampionSelect { get; private set; }
 
     internal LeagueLobbyActivity(int readyProcessId, ChampionSelectionSnapshot selection,
         MatchmakingLobby lobby = null, MatchmakingLobby stoppableLobby = null,
-        bool isSearching = false, bool isClientRunning = true, bool isPostGame = false)
+        bool isSearching = false, bool isClientRunning = true, bool isPostGame = false, bool isChampionSelect = false)
     {
         ReadyProcessId = readyProcessId;
         Selection = selection;
@@ -214,6 +215,7 @@ public sealed class LeagueLobbyActivity
         IsSearching = isSearching;
         IsClientRunning = isClientRunning;
         IsPostGame = isPostGame;
+        IsChampionSelect = isChampionSelect;
     }
 }
 
@@ -337,7 +339,8 @@ public sealed class LiveChampionClient : IDisposable
                 if (lobby == null) return new LeagueLobbyActivity(0, null, isClientRunning: IsLeagueClientRunning());
                 string phase = await ReadGameflowPhaseAsync(lobby, cancellation).ConfigureAwait(false);
                 if (phase == "ChampSelect")
-                    return new LeagueLobbyActivity(0, await ReadChampionSelectionAsync(lobby, processId, cancellation).ConfigureAwait(false));
+                    return new LeagueLobbyActivity(0, await ReadChampionSelectionAsync(lobby, processId, cancellation).ConfigureAwait(false),
+                        isChampionSelect: true);
                 if (phase == "Lobby")
                     return new LeagueLobbyActivity(0, null, await ReadMatchmakingLobbyAsync(lobby, processId, false, cancellation).ConfigureAwait(false));
                 if (phase == "Matchmaking")
