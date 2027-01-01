@@ -1,5 +1,5 @@
 ﻿$script:championPicker = @{
-    Snapshot=$null; Signature=''; GameId=0; LastRead=[DateTime]::MinValue
+    Snapshot=$null; Signature=''; GameId=0; ProcessId=0; LastRead=[DateTime]::MinValue
     Task=$null; Trading=$null; ChangingSpell=$false; NoticeUntil=[DateTime]::MinValue
     SpellKey=''; SpellTask=$null; SpellOptions=@{}; SpellImages=@{}; NextSpellRead=[DateTime]::MinValue
     BaseHeight=$form.ClientSize.Height; Portraits=@{}
@@ -10,7 +10,9 @@ $pickerPanel.SetBounds(0,60,$uiWidth,0)
 $pickerWidth = $uiWidth-76
 $halfWidth = [int](($pickerWidth-28)/2)
 $pickerPanel.BackColor = $form.BackColor
-$pickerPanel.AutoScroll = $true
+$pickerContent = [Windows.Forms.Panel]::new()
+$pickerContent.Width = $uiWidth
+$pickerContent.AutoScroll = $true
 $pickerPanel.Visible = $false
 $homePanel.Controls.Add($pickerPanel)
 
@@ -59,7 +61,10 @@ $benchCards.AccessibleName = '대기석 챔피언'
 $pickerItemBuilds = New-ItemBuildPanel $pickerWidth
 $pickerItemBuilds.Panel.Left = 32
 $pickerPanel.Controls.AddRange([Windows.Forms.Control[]]@(
-    $pickerTitle,$pickerNotice,$pickerCountdown,$spellPanel,$benchTitle,$candidateCards,$benchCards,$teamTitle,$teamCards,$pickerItemBuilds.Panel
+    $pickerTitle,$pickerNotice,$pickerCountdown,$benchTitle,$benchCards,$pickerContent
+))
+$pickerContent.Controls.AddRange([Windows.Forms.Control[]]@(
+    $spellPanel,$candidateCards,$teamTitle,$teamCards,$pickerItemBuilds.Panel
 ))
 $pickerTips = [Windows.Forms.ToolTip]::new()
 
@@ -254,13 +259,20 @@ function Update-ChampionPickerSpells([DateTime]$Now) {
 function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $Ranks) {
     $Row.SuspendLayout()
     $scroll = -$Row.AutoScrollPosition.X
+    $ids = @(if ($FromBench) { $Snapshot.Bench } else { $Snapshot.Candidates })
+    # Preserve the order and mouse capture of surviving bench buttons. Append newcomers.
+    $kept = @{}
     try {
         foreach ($button in @($Row.Controls)) {
+            if ($FromBench -and $button.Tag.GameId -eq $Snapshot.GameId -and
+                $button.Tag.ProcessId -eq $Snapshot.ProcessId -and $ids -contains $button.Tag.Id) {
+                $kept[$button.Tag.Id] = $button
+                continue
+            }
             $pickerTips.SetToolTip($button,'')
             $button.Dispose()
         }
-        $ids = @(if ($FromBench) { $Snapshot.Bench } else { $Snapshot.Candidates })
-        $columns = if ($FromBench) { [Math]::Max(5,$ids.Count) } else { [Math]::Max(1,[Math]::Min($ids.Count,5)) }
+        $columns = if ($FromBench) { 10 } else { [Math]::Max(1,[Math]::Min($ids.Count,5)) }
         $width = [int][Math]::Floor(($Row.Width-8)/$columns)-6
         if ($FromBench) { $width = [Math]::Max(74,$width) }
         $size = if ($FromBench) { 40 } else { 96 }
@@ -278,7 +290,13 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
                 ('{0:N0}경기' -f $rank.sampleCount)
             } else { '집계 없음' }
             $caption = (@($name) + @($details)) -join [Environment]::NewLine
-            $button = New-Button $caption 0 $width $false
+            $button = $kept[$id]
+            if (!$button) {
+                $button = New-Button $caption 0 $width $false
+                $button.Add_Click({ param($sender,$eventArgs) Submit-ChampionPicker $sender.Tag })
+            } else {
+                $button.Text = $caption
+            }
             $button.Size = [Drawing.Size]::new($width,$height)
             $button.Margin = [Windows.Forms.Padding]::new(0,0,5,0)
             $button.ChampionName = $name
@@ -303,8 +321,7 @@ function Set-ChampionPickerCards($Row, $Snapshot, $Catalog, [bool]$FromBench, $R
             $pickerTips.SetToolTip($button,($action + [Environment]::NewLine + $caption))
             $button.AccessibleName = $action
             $button.AccessibleDescription = $caption
-            $button.Add_Click({ param($sender,$eventArgs) Submit-ChampionPicker $sender.Tag })
-            $Row.Controls.Add($button)
+            if (!$button.Parent) { $Row.Controls.Add($button) }
         }
     } finally { $Row.ResumeLayout() }
     if ($FromBench -and $scroll) { $Row.AutoScrollPosition = [Drawing.Point]::new($scroll,0) }
@@ -390,10 +407,11 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     } elseif (!$mine -and $Snapshot.GameId -gt 0 -and $Snapshot.GameId -ne $state.GameId) {
         Clear-AutomaticChampion '새 경기 챔피언 확인 중'
     }
-    $sameGame = $state.GameId -eq $Snapshot.GameId
+    $sameGame = $state.GameId -eq $Snapshot.GameId -and $state.ProcessId -eq $Snapshot.ProcessId
+    $state.ProcessId = $Snapshot.ProcessId
     $state.GameId = $Snapshot.GameId
     $candidateIds = $Snapshot.Candidates -join ','
-    $benchIds = $Snapshot.Bench -join ','
+    $benchIds = ($Snapshot.Bench | Sort-Object) -join ','
     $teamSlots = ($Snapshot.Team | ForEach-Object { "$($_.CellId)=$($_.ChampionId)=$($_.IsSelf)=$($_.TradeId)" }) -join ','
     $standings = if ($Snapshot.Candidates.Count -or $Snapshot.Bench.Count) { Get-KitSnapshot }
     $ranks = if ($standings) { $standings.ChampionRanksById }
@@ -404,31 +422,28 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     if ($signature -ceq $state.Signature) { return }
     $state.Signature = $signature
 
-    $scroll = if ($sameGame) { $pickerPanel.AutoScrollPosition } else { [Drawing.Point]::Empty }
-    $pickerPanel.AutoScrollPosition = [Drawing.Point]::Empty
+    $entering = !$sameGame -or !$pickerPanel.Visible
+    $scroll = if ($sameGame) { $pickerContent.AutoScrollPosition } else { [Drawing.Point]::Empty }
+    $pickerContent.AutoScrollPosition = [Drawing.Point]::Empty
     if (!$pickerPanel.Visible) { $state.BaseHeight = $form.ClientSize.Height }
     if (!$state.Task -and [DateTime]::UtcNow -ge $state.NoticeUntil) { $pickerNotice.Text = '' }
     $hasCandidates = $Snapshot.Candidates.Count -gt 0
-    $hasBench = $Snapshot.Bench.Count -gt 0
     $hasTeam = $Snapshot.Team.Count -gt 0
     $candidateCards.Visible = $hasCandidates
-    $benchCards.Visible = $benchTitle.Visible = $benchState.Visible = $hasBench
-    $benchState.Text = if ($hasCandidates) { '후보 선택 후 교체' } elseif ($Snapshot.CurrentChampionId -gt 0) { '대기석 교체 가능' } else { '' }
+    $benchState.Text = if ($hasCandidates) { '후보 선택 후 교체' } elseif (!$Snapshot.Bench.Count) { '대기석 비어 있음' } elseif ($Snapshot.CurrentChampionId -gt 0) { '대기석 교체 가능' } else { '' }
     $teamCards.Visible = $teamTitle.Visible = $hasTeam
     $spellPanel.Visible = $Snapshot.CanChooseSpells
-    $y = 86
+    $benchState.Top = $benchTitle.Top = 86
+    $benchCards.Top = 122
+    if (!$sameGame) { $benchCards.AutoScrollPosition = [Drawing.Point]::Empty }
+    Set-ChampionPickerCards $benchCards $Snapshot $catalog $true $ranks
+    $pickerContent.Top = $benchCards.Bottom + 14
+    $y = 0
     if ($hasCandidates) {
         $candidateCards.Top = $y
         $candidateCards.Height = 220 + $(if ($Snapshot.Candidates.Count -gt 5) { 18 } else { 0 })
         Set-ChampionPickerCards $candidateCards $Snapshot $catalog $false $ranks
         $y += $candidateCards.Height + 12
-    }
-    if ($hasBench) {
-        $benchState.Top = $benchTitle.Top = $y
-        $benchCards.Top = $y + 36
-        if (!$sameGame) { $benchCards.AutoScrollPosition = [Drawing.Point]::Empty }
-        Set-ChampionPickerCards $benchCards $Snapshot $catalog $true $ranks
-        $y = $benchCards.Bottom + 14
     }
     if ($hasTeam) {
         $teamTitle.Top = $y
@@ -444,11 +459,15 @@ function Set-ChampionPickerSnapshot($Snapshot, [DateTime]$ReadStarted = [DateTim
     $y = $pickerItemBuilds.Panel.Bottom + 18
     $desktop = Get-DesignWorkingArea $form
     $chromeHeight = $form.Height - $form.ClientSize.Height
-    $pickerPanel.Height = [Math]::Min($y, [Math]::Max(100,($desktop.Height - $pickerPanel.Top - $chromeHeight - 16)))
+    # Only reposition on entry. Later changes scroll below the bench.
+    $anchor = if ($entering) { $desktop.Top } else { [Math]::Max($desktop.Top,$form.Top) }
+    $room = $desktop.Bottom - $anchor - $pickerPanel.Top - $chromeHeight - 16 - $pickerContent.Top
+    $pickerContent.Height = [Math]::Min($y, [Math]::Max(80,$room))
+    $pickerPanel.Height = $pickerContent.Bottom
     $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width,($pickerPanel.Bottom + 16))
-    if ($form.Bottom -gt $desktop.Bottom) { $form.Top = [Math]::Max($desktop.Top, $desktop.Bottom - $form.Height) }
+    if ($entering -and $form.Bottom -gt $desktop.Bottom) { $form.Top = [Math]::Max($desktop.Top, $desktop.Bottom - $form.Height) }
     $pickerPanel.Show()
-    $pickerPanel.AutoScrollPosition = [Drawing.Point]::new(-$scroll.X,-$scroll.Y)
+    $pickerContent.AutoScrollPosition = [Drawing.Point]::new(-$scroll.X,-$scroll.Y)
 }
 
 function Update-ChampionPicker {
