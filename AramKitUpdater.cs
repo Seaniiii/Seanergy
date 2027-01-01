@@ -164,11 +164,15 @@ public sealed class AramKitUpdater : IDisposable
                         continue;
                     }
 
+                    double winRate;
+                    bool hasWinRate = Double.TryParse(Text(route, "winRate"), NumberStyles.Float, CultureInfo.InvariantCulture, out winRate)
+                        && winRate >= 0 && winRate <= 1;
                     var later = ReadLaterItems(route, names, ids);
                     routes.Add(new Dictionary<string, object>
                     {
                         { "archetype", Text(archetype, "key") },
                         { "sampleCount", sampleCount },
+                        { "winRate", hasWinRate ? (double?)winRate : null },
                         { "items", items.Select(item => Text(item, "name")).ToArray() },
                         { "itemIds", ids },
                         { "laterItems", later.Select(item => item.Value).ToArray() },

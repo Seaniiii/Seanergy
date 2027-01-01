@@ -121,6 +121,7 @@ function Read-KitSnapshot([string]$Json, [string]$Key) {
         $data.itemBuilds.Count -le 3 -and ($data.itemBuilds.Count -gt 0 -or $hasBuildSchema)
     $hasItemBuildDetails = $hasItemBuilds
     $hasItemBuildIds = $hasItemBuilds -and $hasBuildSchema
+    $hasItemBuildRateData = $hasItemBuilds
     if ($hasItemBuilds) {
         foreach ($build in $data.itemBuilds) {
             $sample = Get-KitValue $build 'sampleCount'
@@ -132,6 +133,8 @@ function Read-KitSnapshot([string]$Json, [string]$Key) {
             if (!$build.PSObject.Properties['laterItems'] -or !(Test-KitItemNames $build.laterItems 0)) {
                 $hasItemBuildDetails = $false
             }
+            # A null rate means ARAMKit had no valid value. Older caches omit the field entirely.
+            if (!$build.PSObject.Properties['winRate']) { $hasItemBuildRateData = $false }
             if ($hasItemBuildIds -and (!$hasItemBuildDetails -or !$build.PSObject.Properties['itemIds'] -or
                 !(Test-KitItemIds $build.itemIds 3) -or !$build.PSObject.Properties['laterItemIds'] -or
                 !(Test-KitItemIds $build.laterItemIds $build.laterItems.Count))) {
@@ -142,6 +145,7 @@ function Read-KitSnapshot([string]$Json, [string]$Key) {
     $data | Add-Member -NotePropertyName HasItemBuilds -NotePropertyValue ([bool]$hasItemBuilds)
     $data | Add-Member -NotePropertyName HasItemBuildDetails -NotePropertyValue ($hasItemBuilds -and $hasItemBuildDetails)
     $data | Add-Member -NotePropertyName HasItemBuildIds -NotePropertyValue ($hasItemBuilds -and $hasItemBuildIds)
+    $data | Add-Member -NotePropertyName HasItemBuildRateData -NotePropertyValue ($hasItemBuildIds -and $hasItemBuildRateData)
     $hasSkillOrderData = $data.PSObject.Properties['skillOrders'] -and $data.skillOrders -is [array] -and
         $data.skillOrders.Count -le 2 -and !@($data.skillOrders | Where-Object { !(Test-KitSkillOrder $_) }).Count
     if ($hasSkillOrderData) {
@@ -167,7 +171,7 @@ function Test-NewerKitSnapshot($Candidate, $Current) {
     if ($Candidate.build -ne $Current.build -or $Candidate.revision -ne $Current.revision) { return $false }
 
     $addedMetadata = $false
-    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata','HasItemBuilds','HasItemBuildDetails','HasItemBuildIds','HasSkillOrderData') {
+    foreach ($field in 'allMatches','ChampionRanksById','HasAugmentIconMetadata','HasItemBuilds','HasItemBuildDetails','HasItemBuildIds','HasItemBuildRateData','HasSkillOrderData') {
         $previous = Get-KitValue $Current $field
         $updated = Get-KitValue $Candidate $field
         if ($previous -and !$updated) { return $false }

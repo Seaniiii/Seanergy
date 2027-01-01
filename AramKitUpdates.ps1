@@ -39,7 +39,7 @@ function Update-AramKitStatistics {
             $championChanged = $result.ChampionJson -and (Save-KitSnapshot $result.ChampionJson $state.Requested)
             if ($id -and $id -eq $state.Requested) {
                 $champion = Get-KitSnapshot $id
-                if (!$champion -or !$champion.HasItemBuildIds -or !$champion.HasSkillOrderData) {
+                if (!$champion -or !$champion.HasItemBuildRateData -or !$champion.HasSkillOrderData) {
                     $state.NextCheck = $now.AddMinutes(2)
                 }
             }
@@ -60,7 +60,7 @@ function Update-AramKitStatistics {
 
         if ($id -eq $state.Requested -and ($now -lt $state.NextCheck -or
             ([AugmentWindow]::GameWindowExists() -and $selection -and $selection.Snapshot -and
-                $selection.Snapshot.HasItemBuildIds -and $selection.Snapshot.HasSkillOrderData))) { return }
+                $selection.Snapshot.HasItemBuildRateData -and $selection.Snapshot.HasSkillOrderData))) { return }
         $catalog = Get-KitSnapshot
         $champion = if ($id) { Get-KitSnapshot $id }
         $catalogRevision = if ((Get-KitValue $catalog 'allMatches') -and $catalog.ChampionRanksById.Count -and
@@ -68,7 +68,7 @@ function Update-AramKitStatistics {
             $catalog.revision
         } else { '' }
         $championRevision = if ($champion -and $champion.HasSkillOrderData -and
-            $champion.HasItemBuildIds -and $champion.itemBuilds.Count) { $champion.revision } else { '' }
+            $champion.HasItemBuildRateData -and $champion.itemBuilds.Count) { $champion.revision } else { '' }
         $state.Requested = $id
         $state.Task = $state.Client.CheckAsync($id,$catalogRevision,$championRevision,$state.Cancellation.Token)
     } catch {

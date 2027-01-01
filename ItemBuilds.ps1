@@ -216,8 +216,13 @@ function Set-ItemBuildPanel($View, [string]$ChampionId) {
             $row = $View.Rows[$i]
             $build = if ($i -lt $builds.Count) { $builds[$i] }
             $kind = $itemBuildStyles[[string](Get-KitValue $build 'archetype')]
-            $row.Summary.Text = if ($build -and $kind) { '{0} · 표본 {1:N0}경기' -f $kind,$build.sampleCount }
-                elseif ($build) { '표본 {0:N0}경기' -f $build.sampleCount } else { '' }
+            $row.Summary.Text = if ($build) {
+                $rate = Get-KitValue $build 'winRate'
+                $rateText = if (($rate -is [double] -or $rate -is [decimal] -or $rate -is [int] -or $rate -is [long]) -and
+                    $rate -ge 0 -and $rate -le 1) { '승률 {0:N1}%' -f (100 * $rate) } else { '승률 —' }
+                $prefix = if ($kind) { "$kind · " } else { '' }
+                '{0}{1} · {2:N0}경기' -f $prefix,$rateText,$build.sampleCount
+            } else { '' }
             $row.LaterStatus.Text = if (!$build) { '' }
                 elseif (!$snapshot.HasItemBuildDetails) { '후속 아이템 확인 중' }
                 elseif (!$build.laterItems.Count) { '후속 아이템 집계 없음' }
